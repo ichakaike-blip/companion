@@ -63,8 +63,8 @@ export function grantView(g: GrantRow) {
 }
 
 /**
- * Runs agent turns. At most `maxJobs` run at once, one per session, and only one edits-mode job per working
- * directory, so two agents never write the same checkout at the same time (use a worktree session for that).
+ * Runs agent turns. At most `maxJobs` run at once and one per session; sessions in the same checkout run side by
+ * side (each start notes the others), and jobs that need the emulator take turns on its lock.
  */
 export class JobRunner {
   private running = new Map<string, { ctrl: AbortController; proc?: ChildProcess; sessionId: string; steer?: SteerFn | null }>();
@@ -276,13 +276,6 @@ export class JobRunner {
     const s = this.store.getSession(sessionId);
     if (!s) return 'unknown session';
     if (s.mode === mode) return null;
-    if (writesWithoutAsking(mode)) {
-      for (const r of this.running.values()) {
-        if (r.sessionId === s.id) continue;
-        const o = this.store.getSession(r.sessionId);
-        if (o && o.cwd === s.cwd && writesWithoutAsking(o.mode)) return 'another session is already writing this checkout without asking; wait for it to finish or use a worktree session';
-      }
-    }
     this.store.updateSession(s.id, { mode });
     this.store.addEvent(s.id, null, 'mode', { session_id: s.id, mode, by });
     if (mode !== 'auto') return null;
@@ -365,8 +358,6 @@ export class JobRunner {
 
   private canStart(j: JobRow, s: SessionRow, startedSessions: Set<string>, editCwds: Set<string>) {
     if (startedSessions.has(s.id)) return false;
-    // A delegated job's parent is blocked waiting for it, so they never write at the same time.
-    if (writesWithoutAsking(s.mode) && editCwds.has(s.cwd) && !this.delegated.has(j.id)) return false;
     if (j.needs_emulator && this.emulatorHolder) return false;
     return true;
   }
@@ -395,6 +386,16 @@ export class JobRunner {
         this.running.set(j.id, { ctrl, sessionId: s.id });
         this.store.setJob(j.id, { status: 'running', started_at: new Date().toISOString() });
         this.first.delete(j.id);
+        // Sessions run side by side like separate CLI windows. Several agents in one checkout can edit the same
+        // files, so say so in the transcript (a worktree session keeps them apart).
+        const others = [...this.running.values()].filter((r) => r.sessionId !== s.id).map((r) => this.store.getSession(r.sessionId)).filter((o) => o && o.cwd === s.cwd);
+        if (others.length && !this.delegated.has(j.id))
+          this.store.addEvent(s.id, j.id, 'tool', {
+            id: `shared-${j.id}`,
+            title: `Also working in this folder: ${others.map((o) => `${o!.agent} (${clip(o!.title, 40)})`).join(', ')}`,
+            status: 'info',
+            detail: 'Both agents can change the same files. Start a session with "Separate worktree" to keep their changes apart.',
+          });
         void this.runJob(j, s, ctrl).finally(() => {
           this.running.delete(j.id);
           this.delegated.delete(j.id);

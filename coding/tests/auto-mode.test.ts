@@ -108,17 +108,17 @@ describe('approve for me: switching mode on a session', () => {
     expect((await h.call('POST', '/api/sessions', { body: { project: 'beta', agent: 'kiro', model: 'claude-opus-5.5', mode: 'yolo' } })).status).toBe(400);
     expect(h.store.getSession(s.id)?.mode).toBe('ask');
   });
-  it('refuses auto while another session is writing the same checkout without asking', async () => {
+  it('two Approve for me sessions in the same checkout run at the same time', async () => {
     const writer = await newSession({ project: 'beta', mode: 'auto' });
     const j = await send(writer.id, 'SLEEP');
     await waitFor(() => status(j.id) === 'running');
     const other = await newSession({ project: 'beta' });
-    const r = await setMode(other.id, 'auto');
-    expect(r.status).toBe(409);
-    expect(r.body.error).toContain('worktree');
+    expect((await setMode(other.id, 'auto')).status).toBe(200);
+    const j2 = await send(other.id, 'RUN npm test');
+    expect(await finished(j2.id)).toBe('completed');
+    expect(status(j.id)).toBe('running');
     await h.call('POST', `/api/jobs/${j.id}/cancel`, { body: {} });
     await finished(j.id);
-    expect((await setMode(other.id, 'auto')).status).toBe(200);
   });
 });
 

@@ -19,7 +19,7 @@ Environment=CODING_PORT=4517
 Environment=CODING_TAILNET_LISTEN=100.89.29.98:4518
 Environment=CODING_PUBLIC_HOSTS=dev-workstation.tail2a63a8.ts.net
 Environment=CODING_STATE_DIR=/home/ubuntu/.local/state/companion-coding
-Environment=CODING_MAX_JOBS=2
+Environment=CODING_MAX_JOBS=6
 ExecStart=/home/ubuntu/.local/bin/node /home/ubuntu/projects/companion/coding/dist/main.js
 Restart=always
 RestartSec=3

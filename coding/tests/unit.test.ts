@@ -80,7 +80,7 @@ describe('restart recovery', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('serialises edits-mode jobs on the same checkout and emulator jobs on the shared lock', async () => {
+  it('runs sessions in the same checkout side by side (with a note) and serialises emulator jobs on the shared lock', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'coding-ser-'));
     const store = new Store(join(dir, 'c.db'));
     const order: string[] = [];
@@ -90,8 +90,10 @@ describe('restart recovery', () => {
     const j1 = runner.enqueue(mk(), 'A', false);
     const j2 = runner.enqueue(mk(), 'B', false);
     for (let i = 0; i < 100 && store.getJob(j2.id)!.status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 20));
-    expect(order).toEqual(['start A', 'end A', 'start B', 'end B']);
+    expect(order).toEqual(['start A', 'start B', 'end A', 'end B']);
     expect(store.getJob(j1.id)!.status).toBe('completed');
+    const note = store.eventsAfter(j2.session_id, 0).find((e) => e.type === 'tool' && JSON.parse(e.data).id === `shared-${j2.id}`);
+    expect(JSON.parse(note!.data).title).toContain('Also working in this folder: kiro');
     order.length = 0;
     const mkAsk = (n: string) => store.createSession({ project: n, agent: 'kiro', model: 'm', title: 't', mode: 'ask', cwd: join(dir, n), worktree_branch: null, base_branch: null });
     const e1 = runner.enqueue(mkAsk('x'), 'E1', true);

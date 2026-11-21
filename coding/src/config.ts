@@ -51,7 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     emulatorLock: env.CODING_EMULATOR_LOCK ?? join(home, 'setup-reports', 'emulator.lock'),
     publicHosts: (env.CODING_PUBLIC_HOSTS ?? 'dev-workstation.tail2a63a8.ts.net').split(',').map((s) => s.trim()).filter(Boolean),
     ownerLogin: env.CODING_OWNER_LOGIN ?? '',
-    maxJobs: Math.max(1, Math.min(4, Number(env.CODING_MAX_JOBS ?? 2))),
+    maxJobs: Math.max(1, Math.min(8, Number(env.CODING_MAX_JOBS ?? 6))),
     excluded: ['cloudflare'],
     external: { sporty: 'Sporty runs on its own VM. Not available here.' },
     tailnetListen: env.CODING_TAILNET_LISTEN ?? '',
