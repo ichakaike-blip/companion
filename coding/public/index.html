@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#FFFFFF">
+  <meta name="color-scheme" content="light">
+  <title>Companion Coding</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app-shell" data-state="loading">
+    <!-- Mobile drawer scrim -->
+    <div id="drawer-scrim" class="scrim" hidden aria-hidden="true"></div>
+
+    <!-- Sidebar / Sessions Drawer -->
+    <aside id="sidebar" class="sidebar" aria-label="Sessions and navigation">
+      <div class="sidebar-top">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="1.5 4 42.5 42.5" width="22" height="22">
+              <path fill="currentColor" d="M44 17C44 24.18 38.18 30 31 30C23.82 30 18 24.18 18 17C18 9.82 23.82 4 31 4C38.18 4 44 9.82 44 17ZM19 35.5C19 39.09 16.09 42 12.5 42C8.91 42 6 39.09 6 35.5C6 31.91 8.91 29 12.5 29C16.09 29 19 31.91 19 35.5ZM7.5 43.5C7.5 45.16 6.16 46.5 4.5 46.5C2.84 46.5 1.5 45.16 1.5 43.5C1.5 41.84 2.84 40.5 4.5 40.5C6.16 40.5 7.5 41.84 7.5 43.5Z"/>
+            </svg>
+          </span>
+          <div class="brand-text">
+            <span class="brand-name">Companion</span>
+            <span class="brand-sub">Coding</span>
+          </div>
+        </div>
+        <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Close sessions drawer">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button id="btn-new-session" class="pill-btn pill-btn-primary full-width" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>New session</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-header">
+        <span class="section-caption">Sessions</span>
+        <button id="btn-refresh-sessions" class="text-btn" type="button" aria-label="Refresh sessions">Refresh</button>
+      </div>
+
+      <div id="sessions-list" class="sessions-list" role="list" aria-label="Coding sessions"></div>
+
+      <div class="sidebar-footer">
+        <div class="owner-meta">
+          <span id="owner-badge" class="owner-pill" title="Signed-in owner">Connecting…</span>
+          <button id="btn-open-results-sidebar" class="chip-btn" type="button">Results</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="workspace" aria-label="Coding workspace">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-open-sidebar" class="icon-btn mobile-only" type="button" aria-label="Open sessions" aria-controls="sidebar" aria-expanded="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+            <span id="sidebar-pending-dot" class="badge-dot" hidden aria-hidden="true"></span>
+          </button>
+          <div class="session-heading" id="session-heading">
+            <h1 id="active-session-title" class="session-title">Companion Coding</h1>
+            <div id="active-session-meta" class="session-meta">Loading workspace…</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-connection-pill" class="conn-pill" type="button" data-conn="connecting" aria-live="polite" title="Connection status — tap to reconnect">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span id="conn-label">Connecting</span>
+          </button>
+          <button id="btn-new-session-top" class="icon-btn mobile-only" type="button" aria-label="New session">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Global Status / Error / Reconnect Banner -->
+      <div id="global-banner" class="banner" role="alert" hidden>
+        <div class="banner-body">
+          <span id="global-banner-text" class="banner-text"></span>
+          <div class="banner-actions">
+            <button id="btn-banner-retry" class="pill-btn pill-btn-sm" type="button">Reconnect</button>
+            <button id="btn-banner-dismiss" class="icon-btn icon-btn-sm" type="button" aria-label="Dismiss notice">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pending Approvals Strip (visible whenever current session has pending approvals & not on Approvals tab) -->
+      <div id="approval-strip" class="approval-strip" hidden role="region" aria-label="Pending approval alert">
+        <div class="approval-strip-inner">
+          <span class="approval-strip-dot" aria-hidden="true"></span>
+          <span id="approval-strip-text" class="approval-strip-text">Approval required</span>
+          <button id="btn-jump-approvals" class="pill-btn pill-btn-dark-sm" type="button">Review</button>
+        </div>
+      </div>
+
+      <!-- Segmented Workspace Tabs -->
+      <nav class="tabbar" role="tablist" aria-label="Workspace panels">
+        <button class="tab-pill" role="tab" id="tab-chat" data-tab="chat" aria-selected="true" aria-controls="panel-chat" type="button">
+          <span>Chat</span>
+        </button>
+        <button class="tab-pill" role="tab" id="tab-approvals" data-tab="approvals" aria-selected="false" aria-controls="panel-approvals" type="button">
+          <span>Approvals</span>
+          <span id="tab-approvals-badge" class="tab-badge" hidden>0</span>
+        </button>
+        <button class="tab-pill" role="tab" id="tab-diff" data-tab="diff" aria-selected="false" aria-controls="panel-diff" type="button">
+          <span>Diff</span>
+          <span id="tab-diff-badge" class="tab-badge tab-badge-neutral" hidden>0</span>
+        </button>
+        <button class="tab-pill" role="tab" id="tab-terminal" data-tab="terminal" aria-selected="false" aria-controls="panel-terminal" type="button">
+          <span>Terminal</span>
+        </button>
+        <button class="tab-pill" role="tab" id="tab-results" data-tab="results" aria-selected="false" aria-controls="panel-results" type="button">
+          <span>Results</span>
+        </button>
+      </nav>
+
+      <!-- Active Job Status Bar -->
+      <div id="job-bar" class="job-bar" hidden aria-live="polite">
+        <div class="job-bar-info">
+          <span id="job-spinner" class="spinner" aria-hidden="true"></span>
+          <span id="job-status-text" class="job-status-text">Running…</span>
+        </div>
+        <div class="job-bar-actions">
+          <button id="btn-cancel-job" class="pill-btn pill-btn-danger-sm" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <!-- Workspace Panels -->
+      <div class="panels">
+        <!-- CHAT PANEL -->
+        <section id="panel-chat" class="panel panel-chat" role="tabpanel" aria-labelledby="tab-chat">
+          <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="Conversation timeline">
+            <div id="chat-timeline" class="chat-timeline"></div>
+          </div>
+
+          <!-- Composer -->
+          <div id="composer-wrap" class="composer-wrap">
+            <div id="composer-meta-row" class="composer-meta-row" hidden>
+              <label class="toggle-chip" for="chk-needs-emulator">
+                <input id="chk-needs-emulator" type="checkbox">
+                <span>Needs Android emulator</span>
+              </label>
+              <span id="composer-hint" class="composer-hint"></span>
+            </div>
+            <form id="prompt-form" class="composer-form" novalidate>
+              <button id="btn-composer-options" class="icon-btn composer-opt-btn" type="button" aria-label="Prompt options" aria-expanded="false" aria-controls="composer-meta-row">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <label class="sr-only" for="prompt-input">Coding prompt</label>
+              <textarea id="prompt-input" class="composer-input" rows="1" placeholder="Ask your coding agent…" autocomplete="off" enterkeyhint="send"></textarea>
+              <button id="btn-send-prompt" class="send-btn" type="submit" aria-label="Send prompt" disabled>
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </form>
+          </div>
+        </section>
+
+        <!-- APPROVALS PANEL -->
+        <section id="panel-approvals" class="panel panel-scroll" role="tabpanel" aria-labelledby="tab-approvals" hidden>
+          <div class="panel-header-row">
+            <div>
+              <h2 class="panel-title">Approvals</h2>
+              <p class="panel-subtitle">Approve once, remember one exact action for this session, or deny. Nothing is approved in bulk.</p>
+            </div>
+            <button id="btn-refresh-approvals" class="chip-btn" type="button">Refresh</button>
+          </div>
+          <div id="approvals-container" class="stack-gap"></div>
+        </section>
+
+        <!-- DIFF PANEL -->
+        <section id="panel-diff" class="panel panel-scroll" role="tabpanel" aria-labelledby="tab-diff" hidden>
+          <div class="panel-header-row">
+            <div>
+              <h2 class="panel-title">Changed files &amp; diff</h2>
+              <p id="diff-branch-meta" class="panel-subtitle">Inspect workspace changes</p>
+            </div>
+            <button id="btn-refresh-diff" class="chip-btn" type="button">Refresh</button>
+          </div>
+          <div id="diff-container" class="stack-gap"></div>
+        </section>
+
+        <!-- TERMINAL PANEL -->
+        <section id="panel-terminal" class="panel panel-terminal" role="tabpanel" aria-labelledby="tab-terminal" hidden>
+          <div class="panel-header-row panel-header-padded">
+            <div>
+              <h2 class="panel-title">Terminal</h2>
+              <p id="terminal-status-meta" class="panel-subtitle">Output &amp; explicitly approved command console</p>
+            </div>
+            <div class="row-actions">
+              <button id="btn-copy-terminal" class="chip-btn" type="button">Copy</button>
+              <button id="btn-refresh-terminal" class="chip-btn" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div id="terminal-pending-box" class="terminal-pending-box" hidden></div>
+
+          <div id="terminal-output-wrap" class="terminal-output-wrap">
+            <pre id="terminal-output" class="terminal-pre" tabindex="0" aria-label="Terminal output"></pre>
+          </div>
+
+          <form id="terminal-form" class="terminal-console" novalidate>
+            <span class="terminal-prompt-glyph" aria-hidden="true">$</span>
+            <label class="sr-only" for="terminal-cmd-input">Command to request approval for</label>
+            <input id="terminal-cmd-input" class="terminal-input" type="text" placeholder="Command (requires approval)…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+            <button id="btn-send-cmd" class="pill-btn pill-btn-dark-sm" type="submit">Request</button>
+          </form>
+        </section>
+
+        <!-- RESULTS PANEL -->
+        <section id="panel-results" class="panel panel-scroll" role="tabpanel" aria-labelledby="tab-results" hidden>
+          <div class="panel-header-row">
+            <div>
+              <h2 class="panel-title">Results &amp; artifacts</h2>
+              <p class="panel-subtitle">Build reports and allowlisted sanitized outputs</p>
+            </div>
+            <button id="btn-refresh-results" class="chip-btn" type="button">Refresh</button>
+          </div>
+          <div id="results-container" class="stack-gap"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- NEW SESSION SHEET MODAL -->
+  <div id="modal-new-session" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-new-session-title">
+    <div class="sheet">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <h2 id="modal-new-session-title" class="sheet-title">New coding session</h2>
+        <button id="btn-close-new-session" class="icon-btn" type="button" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <form id="new-session-form" class="sheet-body" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="select-project">Project</label>
+          <div id="project-picker-list" class="picker-grid" role="radiogroup" aria-label="Choose project"></div>
+          <select id="select-project" class="sr-only" aria-hidden="true" tabindex="-1"></select>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Agent</label>
+          <div id="agent-picker-pills" class="choice-pills" role="radiogroup" aria-label="Choose coding agent"></div>
+          <p id="agent-picker-note" class="field-note" hidden></p>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="select-model">Model</label>
+          <select id="select-model" class="field-select"></select>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">Permission mode</span>
+          <div id="mode-picker-pills" class="choice-pills" role="radiogroup" aria-label="Choose permission mode">
+            <button type="button" class="choice-pill" data-mode="ask" role="radio" aria-checked="true">Ask for edits &amp; commands</button>
+            <button type="button" class="choice-pill" data-mode="edits" role="radio" aria-checked="false">Allow edits (commands still ask)</button>
+            <button type="button" class="choice-pill" data-mode="auto" role="radio" aria-checked="false">Approve for me</button>
+          </div>
+          <p class="field-note">Approve for me runs edits, deletes, commands and web fetches inside this project without asking. It still asks before git push or reset, rm -rf, deploy and cloud commands, sudo or ssh, anything touching credentials, and any change outside the project. Allow edits only pre-approves file edits. You can change this any time from the session's Approvals tab.</p>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="input-session-title">Title (optional)</label>
+          <input id="input-session-title" class="field-input" type="text" maxlength="120" placeholder="e.g. Fix checkout tests">
+        </div>
+
+        <div class="field-group">
+          <label class="checkbox-row" for="chk-worktree">
+            <input id="chk-worktree" type="checkbox">
+            <span>Create isolated git worktree branch</span>
+          </label>
+        </div>
+
+        <div id="new-session-error" class="form-error" role="alert" hidden></div>
+
+        <div class="sheet-footer">
+          <button id="btn-create-session-submit" class="pill-btn pill-btn-primary full-width" type="submit">Start session</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ARTIFACT PREVIEW MODAL -->
+  <div id="modal-artifact" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modal-artifact-title">
+    <div class="sheet sheet-wide">
+      <div class="sheet-handle" aria-hidden="true"></div>
+      <div class="sheet-header">
+        <div class="sheet-title-wrap">
+          <h2 id="modal-artifact-title" class="sheet-title">Artifact</h2>
+          <span id="modal-artifact-mime" class="field-note"></span>
+        </div>
+        <div class="row-actions">
+          <a id="btn-artifact-open" class="chip-btn" href="#" target="_blank" rel="noopener noreferrer">Open raw</a>
+          <button id="btn-close-artifact" class="icon-btn" type="button" aria-label="Close artifact preview">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="modal-artifact-body" class="sheet-body artifact-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast notification region -->
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/approval-ui.js" defer></script>
+  <script src="/app.js" defer></script>
+</body>
+</html>

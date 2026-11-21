@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'assistant/controller.dart';
+import 'coding/coding_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data/device.dart';
@@ -15,7 +16,7 @@ import 'screens/today.dart';
 import 'ui/pressable.dart';
 import 'ui/theme.dart';
 
-/// Five tabs, no labels; the active one is a black pill. Tab switches don't animate (used dozens of times a day).
+/// Six tabs, no labels; the active one is a black pill. Tab switches don't animate (used dozens of times a day).
 class Shell extends StatefulWidget {
   const Shell({super.key});
   @override
@@ -29,13 +30,15 @@ class _ShellState extends State<Shell> {
   final _moveKey = GlobalKey<MoveScreenState>();
   final _mealsKey = GlobalKey<MealsScreenState>();
   final _goalsKey = GlobalKey<GoalsScreenState>();
-  static const _names = ['Today', 'Move', 'Meals', 'Inbox', 'Goals'];
+  final _codingKey = GlobalKey<CodingScreenState>();
+  static const _names = ['Today', 'Move', 'Meals', 'Inbox', 'Goals', 'Coding'];
   static const _icons = [
     Icons.grid_view_rounded,
     Icons.directions_walk_rounded,
     Icons.restaurant_rounded,
     Icons.inbox_rounded,
     Icons.flag_outlined,
+    Icons.code_rounded,
   ];
 
   @override
@@ -101,6 +104,8 @@ class _ShellState extends State<Shell> {
         _inboxKey.currentState?.load();
       case 4:
         _goalsKey.currentState?.load();
+      case 5:
+        _codingKey.currentState?.load();
     }
   }
 
@@ -115,6 +120,7 @@ class _ShellState extends State<Shell> {
       page(2, () => MealsScreen(key: _mealsKey)),
       page(3, () => InboxScreen(key: _inboxKey)),
       page(4, () => GoalsScreen(key: _goalsKey)),
+      page(5, () => CodingScreen(key: _codingKey)),
     ];
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Palette.page),
@@ -126,7 +132,7 @@ class _ShellState extends State<Shell> {
             padding: const EdgeInsets.fromLTRB(Space.page, 6, Space.page, 10),
             child: Row(
               children: [
-                for (var i = 0; i < 5; i++)
+                for (var i = 0; i < _names.length; i++)
                   Expanded(
                     child: Pressable(
                       onTap: () => _go(i),

@@ -1,0 +1,37 @@
+# Companion Coding: VM-private coding service. Installed by coding/deploy/install.sh.
+# Listens on loopback (for `tailscale serve`) and, optionally, on this node's Tailscale IP only.
+# Never bound to a public address; no Funnel.
+[Unit]
+Description=Companion Coding (private, Tailscale-only)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/projects/companion/coding
+Environment=NODE_ENV=production
+Environment=HOME=/home/ubuntu
+Environment=PATH=/home/ubuntu/.local/bin:/home/ubuntu/flutter/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+Environment=CODING_HOST=127.0.0.1
+Environment=CODING_PORT=4517
+Environment=CODING_TAILNET_LISTEN=100.89.29.98:4518
+Environment=CODING_PUBLIC_HOSTS=dev-workstation.tail2a63a8.ts.net
+Environment=CODING_STATE_DIR=/home/ubuntu/.local/state/companion-coding
+Environment=CODING_MAX_JOBS=2
+ExecStart=/home/ubuntu/.local/bin/node /home/ubuntu/projects/companion/coding/dist/main.js
+Restart=always
+RestartSec=3
+TimeoutStopSec=25
+KillMode=control-group
+UMask=0077
+# Agents and terminal commands cannot gain privileges (no sudo/setuid) and get a private /tmp.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

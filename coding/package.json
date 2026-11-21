@@ -1,0 +1,21 @@
+{
+  "name": "companion-coding",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VM-private coding service for Companion: runs Codex, Kiro and Antigravity on this VM, reachable only over Tailscale",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.check.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

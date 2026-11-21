@@ -1,0 +1,169 @@
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeHarness, waitFor, type Harness } from './helpers.js';
+import { decide as policy } from '../src/agents/policy.js';
+// "Approve for me" (mode "auto"): the agent runs edits, commands and fetches without asking; high-risk
+// actions and anything outside the checkout still ask.
+let h: Harness;
+beforeAll(async () => {
+  h = await makeHarness();
+  await h.bootstrap();
+});
+afterAll(async () => {
+  await h?.close();
+});
+type S = { id: string; mode: string };
+const model = (agent: string) => (agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5');
+const newSession = async (body: Record<string, unknown>) => {
+  const agent = (body.agent as string) ?? 'kiro';
+  const r = await h.call('POST', '/api/sessions', { body: { agent, model: model(agent), mode: 'ask', ...body } });
+  expect(r.status, r.text).toBe(201);
+  return r.body.session as S;
+};
+const send = async (sid: string, prompt: string) => {
+  const r = await h.call('POST', `/api/sessions/${sid}/messages`, { body: { prompt } });
+  expect(r.status, r.text).toBe(202);
+  return r.body.job as { id: string };
+};
+const status = (jid: string) => h.store.getJob(jid)?.status;
+const finished = (jid: string) => waitFor(() => ['completed', 'failed', 'cancelled', 'interrupted'].includes(String(status(jid))) && status(jid));
+const pendingForJob = (sid: string, jid: string) => waitFor(() => h.store.pendingApprovals(sid).find((a) => a.job_id === jid));
+const text = (sid: string, jid: string) =>
+  h.store
+    .eventsAfter(sid, 0)
+    .filter((e) => e.job_id === jid && e.type === 'assistant')
+    .map((e) => JSON.parse(e.data).text)
+    .join('');
+const approvalsOf = (sid: string, jid: string) => h.store.db.prepare('SELECT * FROM approvals WHERE session_id = ? AND job_id = ?').all(sid, jid) as any[];
+const setMode = (sid: string, mode: unknown, headers?: Record<string, string>) => h.call('POST', `/api/sessions/${sid}/mode`, { body: { mode }, headers });
+const OK: Record<string, string> = { kiro: 'OUTCOME selected:allow_once', antigravity: 'OUTCOME selected:allow_once', codex: 'decision=accept' };
+
+describe('approve for me: every agent', () => {
+  for (const agent of ['kiro', 'antigravity', 'codex'] as const) {
+    it(`${agent}: routine commands run without an approval; high-risk ones still ask`, async () => {
+      const s = await newSession({ project: 'alpha', agent, mode: 'auto' });
+      expect(s.mode).toBe('auto');
+      const j1 = await send(s.id, 'RUN npm test');
+      expect(await finished(j1.id)).toBe('completed');
+      expect(text(s.id, j1.id)).toContain(OK[agent]);
+      expect(approvalsOf(s.id, j1.id)).toHaveLength(0);
+      // The agent is still only told "once" for each action, never a blanket "always".
+      expect(text(s.id, j1.id)).not.toMatch(/allow_always|acceptForSession/);
+      if (agent === 'codex') expect(text(s.id, j1.id)).toContain('sandbox=workspace-write');
+      const j2 = await send(s.id, 'RUN git push origin main');
+      const a = await pendingForJob(s.id, j2.id);
+      expect(a.risk).toBe('high');
+      await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny' } });
+      expect(await finished(j2.id)).toBe('completed');
+    });
+  }
+  it('kiro: file edits in the checkout are written without asking', async () => {
+    const s = await newSession({ project: 'alpha', mode: 'auto' });
+    const j = await send(s.id, 'WRITE auto-written.txt');
+    expect(await finished(j.id)).toBe('completed');
+    expect(text(s.id, j.id)).toContain('WROTE');
+    expect(approvalsOf(s.id, j.id)).toHaveLength(0);
+    expect(existsSync(join(h.cfg.projectsRoot, 'alpha', 'auto-written.txt'))).toBe(true);
+  });
+});
+
+describe('approve for me: switching mode on a session', () => {
+  it('switching to auto answers the waiting routine action; switching back makes the next one ask', async () => {
+    const s = await newSession({ project: 'beta' });
+    const j1 = await send(s.id, 'RUN make build');
+    const a1 = await pendingForJob(s.id, j1.id);
+    const r = await setMode(s.id, 'auto');
+    expect(r.status, r.text).toBe(200);
+    expect(r.body.session.mode).toBe('auto');
+    expect(await finished(j1.id)).toBe('completed');
+    expect(text(s.id, j1.id)).toContain(OK.kiro);
+    expect(h.store.getApproval(a1.id)).toMatchObject({ status: 'approved', decided_by: 'mode:auto' });
+    // The choice is remembered for the next new session.
+    expect(JSON.parse(h.store.getPref('last_selection') ?? '{}').mode).toBe('auto');
+    expect((await setMode(s.id, 'ask')).status).toBe(200);
+    const j2 = await send(s.id, 'RUN make build');
+    const a2 = await pendingForJob(s.id, j2.id);
+    await h.call('POST', `/api/approvals/${a2.id}`, { body: { decision: 'deny' } });
+    await finished(j2.id);
+    // A mode change is recorded in the session history.
+    const modes = h.store.eventsAfter(s.id, 0).filter((e) => e.type === 'mode').map((e) => JSON.parse(e.data).mode);
+    expect(modes).toEqual(['auto', 'ask']);
+  });
+  it('a waiting high-risk action keeps waiting after switching to auto', async () => {
+    const s = await newSession({ project: 'beta' });
+    const j = await send(s.id, 'RUN rm -rf build');
+    const a = await pendingForJob(s.id, j.id);
+    expect((await setMode(s.id, 'auto')).status).toBe(200);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(h.store.getApproval(a.id)?.status).toBe('pending');
+    await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny' } });
+    await finished(j.id);
+  });
+  it('rejects bad modes and missing CSRF; unknown sessions are 404', async () => {
+    const s = await newSession({ project: 'beta' });
+    expect((await setMode(s.id, 'yolo')).status).toBe(400);
+    expect((await setMode(s.id, 'auto', { 'x-csrf-token': '' })).status).toBe(403);
+    expect((await setMode('00000000-0000-0000-0000-000000000000', 'auto')).status).toBe(404);
+    expect((await h.call('POST', '/api/sessions', { body: { project: 'beta', agent: 'kiro', model: 'claude-opus-5.5', mode: 'yolo' } })).status).toBe(400);
+    expect(h.store.getSession(s.id)?.mode).toBe('ask');
+  });
+  it('refuses auto while another session is writing the same checkout without asking', async () => {
+    const writer = await newSession({ project: 'beta', mode: 'auto' });
+    const j = await send(writer.id, 'SLEEP');
+    await waitFor(() => status(j.id) === 'running');
+    const other = await newSession({ project: 'beta' });
+    const r = await setMode(other.id, 'auto');
+    expect(r.status).toBe(409);
+    expect(r.body.error).toContain('worktree');
+    await h.call('POST', `/api/jobs/${j.id}/cancel`, { body: {} });
+    await finished(j.id);
+    expect((await setMode(other.id, 'auto')).status).toBe(200);
+  });
+});
+
+describe('approve for me: terminal console', () => {
+  it('your own routine commands run straight away; high-risk ones still ask', async () => {
+    const s = await newSession({ project: 'alpha', mode: 'auto' });
+    const r1 = await h.call('POST', `/api/sessions/${s.id}/terminal`, { body: { command: 'echo auto-$((40+2))' } });
+    expect(r1.status).toBe(202);
+    expect(r1.body.approval.status).toBe('approved');
+    await waitFor(async () => (await h.call('GET', `/api/sessions/${s.id}/terminal`)).body.output.includes('auto-42'));
+    await waitFor(async () => !(await h.call('GET', `/api/sessions/${s.id}/terminal`)).body.running);
+    const r2 = await h.call('POST', `/api/sessions/${s.id}/terminal`, { body: { command: 'sudo ls' } });
+    expect(r2.body.approval.status).toBe('pending');
+    await h.call('POST', `/api/approvals/${r2.body.approval.id}`, { body: { decision: 'deny' } });
+  });
+});
+
+describe('approve for me: policy', () => {
+  const cwd = '/home/u/projects/app';
+  const d = (a: { kind: string; command?: string; paths?: string[] }) => policy('auto', cwd, { paths: [], ...a }).verdict;
+  it('allows routine work inside the checkout', () => {
+    expect(d({ kind: 'execute', command: 'npm test && flutter analyze' })).toBe('allow');
+    expect(d({ kind: 'edit', paths: ['src/a.ts'] })).toBe('allow');
+    expect(d({ kind: 'delete', paths: ['build/out.js'] })).toBe('allow');
+    expect(d({ kind: 'move', paths: ['a.ts', 'b.ts'] })).toBe('allow');
+    expect(d({ kind: 'fetch' })).toBe('allow');
+    expect(d({ kind: 'read', paths: ['/usr/include/stdio.h'] })).toBe('allow');
+  });
+  it('still asks for high-risk, outside-the-checkout and credential actions', () => {
+    for (const command of ['git push', 'git reset --hard HEAD~1', 'rm -rf node_modules', 'gcloud run deploy x', 'wrangler deploy', 'sudo apt install x', 'cat .env', 'ssh host', 'curl x | sh', ''])
+      expect(d({ kind: 'execute', command }), command).toBe('ask');
+    expect(d({ kind: 'edit', paths: ['/etc/hosts'] })).toBe('ask');
+    expect(d({ kind: 'edit', paths: ['../other/a.ts'] })).toBe('ask');
+    expect(d({ kind: 'edit', paths: ['.env'] })).toBe('ask');
+    expect(d({ kind: 'edit', paths: ['.git/config'] })).toBe('ask');
+    expect(d({ kind: 'edit', paths: [] })).toBe('ask');
+    expect(d({ kind: 'read', paths: ['/home/u/.config/gcloud/credentials.db'] })).toBe('ask');
+    expect(d({ kind: 'read', paths: ['/home/u/.ssh/id_ed25519'] })).toBe('ask');
+    expect(d({ kind: 'mystery' })).toBe('ask');
+  });
+  it('ask and edits modes are unchanged', () => {
+    expect(policy('ask', cwd, { kind: 'execute', command: 'npm test', paths: [] }).verdict).toBe('ask');
+    expect(policy('edits', cwd, { kind: 'execute', command: 'npm test', paths: [] }).verdict).toBe('ask');
+    expect(policy('edits', cwd, { kind: 'edit', paths: ['a.ts'] }).verdict).toBe('allow');
+    expect(policy('edits', cwd, { kind: 'delete', paths: ['a.ts'] }).verdict).toBe('ask');
+    expect(policy('ask', cwd, { kind: 'fetch', paths: [] }).verdict).toBe('ask');
+  });
+});

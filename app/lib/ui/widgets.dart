@@ -172,9 +172,7 @@ class ChoicePills<T> extends StatelessWidget {
           },
           selected: e.key == value,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
             decoration: BoxDecoration(
               color: e.key == value ? Palette.text : Palette.surface,
               borderRadius: BorderRadius.circular(Radii.pill),

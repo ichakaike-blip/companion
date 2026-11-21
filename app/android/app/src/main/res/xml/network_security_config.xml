@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cleartext is off everywhere except the VM coding service's Tailscale address (WireGuard-encrypted,
+     tailnet-only), used as a fallback until tailnet HTTPS/Serve is enabled. Everything else stays HTTPS-only. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">100.89.29.98</domain>
+    </domain-config>
+</network-security-config>
