@@ -395,6 +395,69 @@ const addTask = defineWrite({
   },
 });
 
+/** Every task, any date (the list is small). */
+async function allTasks(ctx: ToolContext) {
+  return ctx.repo.listTasks(ctx.uid, "0000-01-01", "9999-12-31");
+}
+
+async function tasksOrThrow(ctx: ToolContext, ids: string[]) {
+  const byId = new Map((await allTasks(ctx)).map((t) => [t.id, t]));
+  const unique = [...new Set(ids)];
+  const missing = unique.filter((id) => !byId.has(id));
+  if (missing.length) throw new ToolInputError(`No task with id ${missing.join(", ")}. Use ids from get_tasks (give it a from/to range to see later days).`);
+  return unique.map((id) => byId.get(id)!);
+}
+
+const cancelTask = defineWrite({
+  name: "cancel_task",
+  description:
+    "Propose cancelling (deleting) one or more tasks, e.g. ones that are no longer needed. Use ids from get_tasks; pass a from/to range " +
+    "to find tasks on later days. Put all the tasks the user asked to cancel in one call. The user must tap Apply.",
+  input: z.object({ task_ids: z.array(z.string().min(1).max(64)).min(1).max(50) }),
+  async check(a, ctx) {
+    const tasks = await tasksOrThrow(ctx, a.task_ids);
+    const list = tasks.map((t) => `${t.title} (${t.date})`);
+    return tasks.length === 1 ? `Cancel task: ${list[0]}` : `Cancel ${tasks.length} tasks: ${list.join("; ")}`;
+  },
+  async apply(a, ctx) {
+    // Tasks the user already deleted in the app are fine to skip.
+    for (const id of new Set(a.task_ids as string[])) await ctx.repo.deleteTask(ctx.uid, id);
+  },
+});
+
+const GOAL_KINDS = ["weekly_hours", "times_per_week", "daily"] as const;
+
+const addGoal = defineWrite({
+  name: "add_goal",
+  description:
+    "Propose creating a new goal: weekly_hours (a number of hours a week, tracked with the timer), times_per_week (a number of sessions a week), " +
+    "or daily (once every day). The weight goal is set on the Weight page, not here. The user must tap Apply.",
+  input: z.object({
+    name: z.string().trim().min(1).max(60),
+    kind: z.enum(GOAL_KINDS),
+    weekly_hours: z.number().min(0.5).max(80).optional().describe("For weekly_hours goals"),
+    sessions_per_week: z.number().int().min(1).max(21).optional().describe("For times_per_week goals"),
+  }).refine((a) => a.kind !== "weekly_hours" || a.weekly_hours !== undefined, "weekly_hours goals need weekly_hours")
+    .refine((a) => a.kind !== "times_per_week" || a.sessions_per_week !== undefined, "times_per_week goals need sessions_per_week"),
+  async check(a, ctx) {
+    const name = a.name.trim();
+    const goals = await ctx.repo.listGoals(ctx.uid);
+    const same = goals.find((g) => g.name.toLowerCase() === name.toLowerCase());
+    if (same) throw new ToolInputError(`There is already a goal called ${same.name}. Use update_goal to change it.`);
+    const target = a.kind === "weekly_hours" ? `${a.weekly_hours} hours a week` : a.kind === "times_per_week" ? `${a.sessions_per_week} sessions a week` : "every day";
+    return `New goal: ${name}, ${target}`;
+  },
+  async apply(a, ctx) {
+    const name = a.name.trim();
+    if ((await ctx.repo.listGoals(ctx.uid)).some((g) => g.name.toLowerCase() === name.toLowerCase())) throw new Error(`a goal called ${name} already exists`);
+    await ctx.repo.addGoal(ctx.uid, {
+      name, kind: a.kind,
+      ...(a.kind === "weekly_hours" ? { weeklyHours: a.weekly_hours } : {}),
+      ...(a.kind === "times_per_week" ? { sessionsPerWeek: a.sessions_per_week } : {}),
+    });
+  },
+});
+
 const saveDraft = defineWrite({
   name: "save_draft",
   description:
@@ -411,7 +474,7 @@ const saveDraft = defineWrite({
 });
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const WRITES: WriteDef<any>[] = [updateGoal, moveBlock, logMeal, tagTx, logTx, explainGap, editTx, deleteTx, excludeTx, undoExplain, addTask, saveDraft];
+const WRITES: WriteDef<any>[] = [updateGoal, moveBlock, logMeal, tagTx, logTx, explainGap, editTx, deleteTx, excludeTx, undoExplain, addTask, cancelTask, addGoal, saveDraft];
 
 // ---------- read tools ----------
 

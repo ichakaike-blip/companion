@@ -10,7 +10,7 @@ describe("tool specs", () => {
   it("exposes JSON schemas the models can read", () => {
     const meals = TOOL_SPECS.find((t) => t.name === "get_meals")!;
     expect(meals.inputSchema).toMatchObject({ type: "object", required: ["date"] });
-    expect(TOOL_SPECS.filter((t) => t.kind === "write").map((t) => t.name)).toEqual(["update_goal", "move_block", "log_meal", "tag_transaction", "log_transaction", "explain_balance_change", "edit_transaction", "delete_transaction", "exclude_transaction", "undo_balance_explanation", "add_task", "save_draft"]);
+    expect(TOOL_SPECS.filter((t) => t.kind === "write").map((t) => t.name)).toEqual(["update_goal", "move_block", "log_meal", "tag_transaction", "log_transaction", "explain_balance_change", "edit_transaction", "delete_transaction", "exclude_transaction", "undo_balance_explanation", "add_task", "cancel_task", "add_goal", "save_draft"]);
   });
 });
 
@@ -116,5 +116,40 @@ describe("no-op changes", () => {
   it("are rejected so no empty Apply card is made", async () => {
     expect(await runTool("update_goal", { goal_name: "data science", weekly_hours: 5 }, ctx())).toMatchObject({ error: expect.stringContaining("already at 5 hours") });
     expect(await runTool("move_block", { day: "Wed", block: "Gym", new_start: "07:00" }, ctx())).toMatchObject({ error: expect.stringContaining("already starts at 07:00") });
+  });
+});
+
+describe("cancel_task", () => {
+  it("proposes cancelling several tasks in one card and deletes them on apply", async () => {
+    const c = ctx();
+    const a = await c.repo.addTask(UID, { date: "2026-11-15", title: "LiveKit setup check-in", createdAt: NOW.toISOString() });
+    const b = await c.repo.addTask(UID, { date: "2026-11-22", title: "LiveKit setup check-in", createdAt: NOW.toISOString() });
+    const keep = await c.repo.addTask(UID, { date: "2026-11-22", title: "Review Bent call features", createdAt: NOW.toISOString() });
+    const r = (await runTool("cancel_task", { task_ids: [a, b, a] }, c)) as Record<string, string>;
+    expect(r.status).toBe("proposed");
+    expect(r.summary).toBe("Cancel 2 tasks: LiveKit setup check-in (2026-11-15); LiveKit setup check-in (2026-11-22)");
+    expect(await c.repo.listTasks(UID, "2026-11-01", "2026-11-30")).toHaveLength(3);
+    expect((await applyProposal(r.proposal_id!, c)).ok).toBe(true);
+    expect((await c.repo.listTasks(UID, "2026-11-01", "2026-11-30")).map((t) => t.id)).toEqual([keep]);
+  });
+
+  it("rejects unknown task ids", async () => {
+    expect(await runTool("cancel_task", { task_ids: ["nope"] }, ctx())).toMatchObject({ error: expect.stringContaining("No task with id nope") });
+  });
+});
+
+describe("add_goal", () => {
+  it("proposes a new goal and creates it on apply", async () => {
+    const c = ctx();
+    const r = (await runTool("add_goal", { name: "Piano", kind: "times_per_week", sessions_per_week: 3 }, c)) as Record<string, string>;
+    expect(r.summary).toBe("New goal: Piano, 3 sessions a week");
+    expect((await c.repo.listGoals(UID)).some((g) => g.name === "Piano")).toBe(false);
+    expect((await applyProposal(r.proposal_id!, c)).ok).toBe(true);
+    expect((await c.repo.listGoals(UID)).find((g) => g.name === "Piano")).toMatchObject({ kind: "times_per_week", sessionsPerWeek: 3 });
+  });
+
+  it("needs a target for its kind and refuses duplicates", async () => {
+    expect(await runTool("add_goal", { name: "Reading", kind: "weekly_hours" }, ctx())).toMatchObject({ error: expect.stringContaining("weekly_hours goals need weekly_hours") });
+    expect(await runTool("add_goal", { name: "gym", kind: "daily" }, ctx())).toMatchObject({ error: expect.stringContaining("already a goal called Gym") });
   });
 });
