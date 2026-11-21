@@ -1275,6 +1275,29 @@ a:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.new-project {
+  margin-top: 8px;
+}
+.new-project summary {
+  cursor: pointer;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
+.new-project-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.new-project-row input {
+  flex: 1;
+  min-width: 0;
+}
+.field-error {
+  color: #b4233c;
+  font-size: 13px;
+}
 .composer-files {
   display: flex;
   gap: 6px;

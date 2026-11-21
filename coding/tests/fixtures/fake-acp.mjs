@@ -26,6 +26,8 @@ process.stdin.on('data', (d) => {
 
 let cwd = '';
 let mcp = [];
+let sleeping = false;
+let steerText = '';
 async function handle(m) {
   const p = m.params ?? {};
   switch (m.method) {
@@ -43,8 +45,25 @@ async function handle(m) {
     case 'session/prompt': {
       const text = p.prompt[0].text;
       const sid = p.sessionId;
+      // A prompt that arrives while SLEEP runs is a steer: the running turn ends, this one continues the work.
+      if (sleeping) {
+        steerText = text;
+        while (sleeping) await new Promise((r) => setTimeout(r, 20));
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered: ${text}` } });
+        return send({ id: m.id, result: { stopReason: 'end_turn' } });
+      }
       const images = p.prompt.filter((b) => b.type === 'image');
       if (images.length) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `IMAGES:${images.length}:${images[0].mimeType}:${images[0].data.length} ` } });
+      if (text === 'BACKGROUND') {
+        // Like Antigravity with a long command: the turn ends while the command runs; the answer comes later.
+        update(sid, { sessionUpdate: 'tool_call', toolCallId: 'bg1', title: 'Running: sleep 1', kind: 'execute', status: 'in_progress' });
+        setTimeout(() => {
+          update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'bg1', status: 'completed' });
+          update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'background done' } });
+        }, 800);
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting. ' } });
+        return send({ id: m.id, result: { stopReason: 'end_turn' } });
+      }
       if (text === 'MCP') {
         update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `MCP:${JSON.stringify(mcp.map((s) => ({ name: s.name, env: s.env.map((e) => e.name) })))}` } });
         return send({ id: m.id, result: { stopReason: 'end_turn' } });
@@ -93,10 +112,13 @@ async function handle(m) {
         return send({ id: m.id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
       }
       if (text === 'SLEEP') {
-        for (let n = 0; n < 600 && !cancelled; n++) {
+        sleeping = true;
+        steerText = '';
+        for (let n = 0; n < 600 && !cancelled && !steerText; n++) {
           update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '.' } });
           await new Promise((r) => setTimeout(r, 50));
         }
+        sleeping = false;
         return send({ id: m.id, result: { stopReason: cancelled ? 'cancelled' : 'end_turn' } });
       }
       for (const part of ['echo: ', text, ' AKIAABCDEFGHIJKLMNOP']) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: part } });

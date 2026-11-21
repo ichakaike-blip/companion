@@ -255,6 +255,17 @@
           <label class="field-label" for="select-project">Project</label>
           <div id="project-picker-list" class="picker-grid" role="radiogroup" aria-label="Choose project"></div>
           <select id="select-project" class="sr-only" aria-hidden="true" tabindex="-1"></select>
+          <details id="new-project" class="new-project">
+            <summary>New project</summary>
+            <div class="new-project-row">
+              <label class="sr-only" for="new-project-name">New project name</label>
+              <input id="new-project-name" class="field-input" type="text" placeholder="my-app" autocomplete="off" spellcheck="false" maxlength="64">
+              <button id="btn-create-project" class="chip-btn" type="button">Create</button>
+            </div>
+            <label class="checkbox-row"><input id="chk-project-github" type="checkbox"> Also create a private GitHub repo</label>
+            <p class="field-note">An empty git project in ~/projects on the VM, with a README and a first commit.</p>
+            <p id="new-project-error" class="field-error" hidden></p>
+          </details>
         </div>
 
         <div class="field-group">

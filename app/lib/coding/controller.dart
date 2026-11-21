@@ -167,6 +167,18 @@ class CodingController extends ChangeNotifier {
     _notify();
   }
 
+  /// Makes a new project on the VM and selects it for the next session. Returns a note for GitHub, or null.
+  Future<String?> createProject(String name, {bool github = false}) async {
+    final c = _client;
+    if (c == null) throw const CodingException(0, 'Not connected.');
+    final (p, url, err) = await c.createProject(name.trim(), github: github);
+    projects = [...projects.where((x) => x.id != p.id), p]..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    projectId = p.id;
+    _notify();
+    if (err != null) return 'Project created on the VM, but GitHub said: $err';
+    if (url != null) return 'Created, with a private GitHub repo: $url';
+    return null;
+  }
   void pickMode(PermissionMode m) {
     mode = m;
     _notify();

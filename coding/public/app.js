@@ -113,6 +113,11 @@
     btnComposerOptions: $('btn-composer-options'),
     chkNeedsEmulator: $('chk-needs-emulator'),
     btnAttach: $('btn-attach'),
+    newProject: $('new-project'),
+    newProjectName: $('new-project-name'),
+    btnCreateProject: $('btn-create-project'),
+    chkProjectGithub: $('chk-project-github'),
+    newProjectError: $('new-project-error'),
     fileInput: $('file-input'),
     composerFiles: $('composer-files'),
     usageList: $('usage-list'),
@@ -1292,6 +1297,35 @@
     }
   }
 
+  async function handleCreateProject() {
+    const name = dom.newProjectName.value.trim();
+    dom.newProjectError.hidden = true;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) {
+      dom.newProjectError.textContent = 'Use letters, digits, dot, dash or underscore, starting with a letter or digit.';
+      dom.newProjectError.hidden = false;
+      return;
+    }
+    dom.btnCreateProject.disabled = true;
+    dom.btnCreateProject.textContent = 'Creating…';
+    try {
+      const r = await apiFetch('/api/projects', { method: 'POST', body: { name, github: Boolean(dom.chkProjectGithub.checked) } });
+      if (r && r.project) {
+        state.projects = state.projects.filter((p) => p.id !== r.project.id).concat([r.project]);
+        state.form.project = r.project.id;
+      }
+      dom.newProjectName.value = '';
+      dom.chkProjectGithub.checked = false;
+      dom.newProject.open = false;
+      renderNewSessionModal();
+      showToast(r && r.github && r.github.error ? `Created on the VM, but GitHub said: ${r.github.error}` : r && r.github && r.github.url ? `Created with a private GitHub repo: ${r.github.url}` : `Created ${name}.`);
+    } catch (err) {
+      dom.newProjectError.textContent = err instanceof Error ? err.message : 'Could not create the project.';
+      dom.newProjectError.hidden = false;
+    } finally {
+      dom.btnCreateProject.disabled = false;
+      dom.btnCreateProject.textContent = 'Create';
+    }
+  }
   async function handleCancelJob() {
     const activeJob = getActiveJob();
     if (!activeJob || state.cancellingJobId === activeJob.id) return;
@@ -2456,6 +2490,13 @@
     });
     dom.newSessionForm.addEventListener('submit', handleCreateSession);
     dom.btnAttach.addEventListener('click', () => dom.fileInput.click());
+    dom.btnCreateProject.addEventListener('click', () => void handleCreateProject());
+    dom.newProjectName.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        void handleCreateProject();
+      }
+    });
     dom.fileInput.addEventListener('change', () => void handleFilesPicked());
     dom.btnRefreshUsage.addEventListener('click', () => void loadUsage(true));
 

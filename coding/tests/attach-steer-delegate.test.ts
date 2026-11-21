@@ -104,6 +104,26 @@ describe('steering', () => {
     const user = h.store.eventsAfter(s.id, 0).find((e) => e.job_id === j2 && e.type === 'user')!;
     expect(JSON.parse(user.data).text).toBe('stop, do this instead');
   });
+  it('antigravity: the message goes to the running agent as another prompt, same job, no restart', async () => {
+    const s = await newSession({ project: 'beta', agent: 'antigravity' });
+    const j = (await post(s.id, { prompt: 'SLEEP' })).body.job;
+    await waitFor(() => status(j.id) === 'running' && h.store.getSession(s.id)?.agent_session_id);
+    await new Promise((r) => setTimeout(r, 300));
+    const r = await post(s.id, { prompt: 'also do the tests', steer: true });
+    expect(r.status, r.text).toBe(202);
+    expect(r.body).toMatchObject({ steered: 'added', job: { id: j.id } });
+    expect(await finished(j.id)).toBe('completed');
+    expect(text(s.id, j.id)).toContain('steered: also do the tests');
+    expect(text(s.id, j.id)).not.toContain('REPLAYED HISTORY');
+    expect(h.store.jobsForSession(s.id)).toHaveLength(1);
+  });
+  it('antigravity: output that arrives after the turn ends, when a background command finishes, is kept', async () => {
+    const s = await newSession({ project: 'beta', agent: 'antigravity' });
+    const j = (await post(s.id, { prompt: 'BACKGROUND' })).body.job;
+    expect(await finished(j.id)).toBe('completed');
+    expect(text(s.id, j.id)).toContain('waiting. ');
+    expect(text(s.id, j.id)).toContain('background done');
+  });
   it('without steer, or with nothing running, messages queue as before', async () => {
     const s = await newSession({ project: 'beta' });
     const r = await post(s.id, { prompt: 'hello', steer: true });

@@ -4,7 +4,7 @@ import { join, resolve, extname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Config } from './config.js';
 import { PERMISSION_MODES, type Store, type SessionRow, type JobRow, type EventRow, type AgentId, type PermissionMode } from './db.js';
-import { Projects, HttpError, repoStatus, fileDiff, branchLog, createWorktree, isInside } from './projects.js';
+import { Projects, HttpError, repoStatus, fileDiff, branchLog, createWorktree, isInside, createProject } from './projects.js';
 import type { JobRunner } from './jobs.js';
 import { grantView } from './jobs.js';
 import type { Terminal } from './terminal.js';
@@ -260,6 +260,14 @@ export function createApp(d: Deps) {
       case 'GET /projects':
         projectCache = null;
         return send(res, 200, { projects: await projectList() });
+      case 'POST /projects': {
+        // New empty git project under the projects root, optionally with a private GitHub repo.
+        const b = await readJson(req);
+        const made = await createProject(cfg, b.name, { github: b.github === true, description: b.description });
+        projectCache = null;
+        const list = (await projectList()) as Array<{ id: string }>;
+        return send(res, 201, { project: list.find((p) => p.id === made.id) ?? { id: made.id, name: made.id }, github: made.github ?? null });
+      }
       case 'GET /agents':
         return send(res, 200, { agents: await agentList() });
       case 'GET /sessions':

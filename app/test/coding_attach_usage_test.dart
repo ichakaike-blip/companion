@@ -100,6 +100,32 @@ void main() {
     await done(t, c);
   });
 
+  testWidgets('New project creates it on the server and selects it', (t) async {
+    t.view.physicalSize = const Size(390 * 3, 2400 * 3);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    final s = FakeCodingServer();
+    final c = controllerFor(s);
+    await c.start();
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: CodingScreen(controller: c))));
+    await settle(t);
+    await t.tap(find.text('New project'));
+    await settle(t);
+    await t.enterText(find.byType(TextField).last, '../bad');
+    await t.tap(find.text('Create project'));
+    await settle(t);
+    expect(find.textContaining('Use letters, digits'), findsOneWidget);
+    expect(s.bodies['/api/projects'], isNull);
+    await t.enterText(find.byType(TextField).last, 'fresh-app');
+    await t.tap(find.text('Also create a private GitHub repo'));
+    await t.tap(find.text('Create project'));
+    await settle(t);
+    expect(s.bodies['/api/projects']!.single, {'name': 'fresh-app', 'github': true});
+    expect(c.projectId, 'fresh-app');
+    expect(find.textContaining('https://github.com/ichakaike-blip/fresh-app'), findsOneWidget);
+    await done(t, c);
+  });
+
   testWidgets('Coding tab shows plan usage for each agent', (t) async {
     t.view.physicalSize = const Size(390 * 3, 2400 * 3);
     t.view.devicePixelRatio = 3;

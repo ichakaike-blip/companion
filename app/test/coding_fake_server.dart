@@ -164,6 +164,14 @@ class FakeCodingServer {
     if (req.method == 'POST' && req.headers['x-csrf-token'] != csrf) return _json({'error': 'bad csrf'}, 403);
 
     if (path == '/api/sessions' && req.method == 'GET') return _json({'sessions': sessions});
+    if (path == '/api/projects' && req.method == 'POST') {
+      final b = jsonDecode(body) as Map;
+      final name = b['name'] as String? ?? '';
+      if (projects.any((p) => p['id'] == name)) return _json({'error': 'a folder named "$name" already exists'}, 409);
+      final p = {'id': name, 'name': name, 'branch': 'main', 'dirty': false, 'external': false};
+      projects.add(p);
+      return _json({'project': p, 'github': b['github'] == true ? {'url': 'https://github.com/ichakaike-blip/$name'} : null}, 201);
+    }
     if (path == '/api/projects') return _json({'projects': projects});
     if (path == '/api/usage') return _json({'usage': usage});
     if (path == '/api/agents') return _json({'agents': agents});

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readdirSync, realpathSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, existsSync, mkdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { join, sep, resolve } from 'node:path';
 import type { Config } from './config.js';
 import { childEnv, clip, redact } from './sanitize.js';
@@ -105,6 +105,42 @@ export class Projects {
   }
 }
 
+/**
+ * Creates a new project: `<projectsRoot>/<name>` with `git init -b main`, a README and a first commit. With
+ * `github`, also a private GitHub repo (gh, signed in on this VM) set as origin and pushed. The folder is created
+ * only if nothing with that name exists; a GitHub failure leaves the local project in place and is reported.
+ */
+export async function createProject(cfg: Config, name: unknown, opts: { github?: boolean; description?: string } = {}): Promise<{ id: string; path: string; github?: { url?: string; error?: string } }> {
+  if (typeof name !== 'string' || !SAFE_NAME.test(name)) throw new HttpError(400, 'project name: letters, digits, dot, dash or underscore, starting with a letter or digit (max 64)');
+  if (cfg.excluded.includes(name) || name in cfg.external) throw new HttpError(409, `"${name}" is reserved`);
+  const root = realpathSync(cfg.projectsRoot);
+  const path = join(root, name);
+  try {
+    mkdirSync(path, { mode: 0o755 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, `a folder named "${name}" already exists`);
+    throw e;
+  }
+  const step = async (args: string[]) => {
+    const r = await git(path, args);
+    if (r.code !== 0) throw new HttpError(500, `git ${args[0]} failed: ${r.stderr.trim().split('\n')[0]}`);
+  };
+  try {
+    await step(['init', '-q', '-b', 'main']);
+    const desc = typeof opts.description === 'string' ? opts.description.replace(/[\r\n]+/g, ' ').trim().slice(0, 300) : '';
+    writeFileSync(join(path, 'README.md'), `# ${name}\n${desc ? `\n${desc}\n` : ''}`);
+    await step(['add', 'README.md']);
+    await step(['commit', '-q', '-m', 'Initial commit']);
+  } catch (e) {
+    rmSync(path, { recursive: true, force: true });
+    throw e;
+  }
+  if (!opts.github) return { id: name, path };
+  const r = await run('gh', ['repo', 'create', name, '--private', '--source', path, '--remote', 'origin', '--push'], { cwd: path, timeoutMs: 90_000, env: { ...childEnv(process.env.PATH ?? '/usr/bin:/bin'), HOME: process.env.HOME ?? '', GH_PROMPT_DISABLED: '1' } });
+  if (r.code !== 0) return { id: name, path, github: { error: (r.stderr || r.stdout).trim().split('\n').slice(-1)[0]?.slice(0, 300) || 'gh repo create failed' } };
+  const url = (r.stdout + r.stderr).match(/https:\/\/github\.com\/[^\s]+/)?.[0];
+  return { id: name, path, github: { url } };
+}
 export class HttpError extends Error {
   constructor(
     public status: number,

@@ -72,6 +72,17 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
     if (c.open == state) await c.closeSession();
   }
 
+  Future<void> _newProject() async {
+    final created = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Palette.page,
+      builder: (ctx) => _NewProjectSheet(controller: c),
+    );
+    if (created != null && mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(created)));
+  }
+
   Future<void> _pickProject() async {
     final v = await showPicker<String>(
       context,
@@ -174,6 +185,15 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
             value: p?.name ?? (c.projects.isEmpty ? 'No projects on the server' : 'Pick a project'),
             note: p == null ? null : [p.branch, if (p.dirty) 'uncommitted changes', ?p.reason].whereType<String>().join(' · '),
             onTap: c.projects.isEmpty ? null : _pickProject,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: _newProject,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+              label: const Text('New project'),
+              style: TextButton.styleFrom(foregroundColor: Palette.text, minimumSize: const Size(44, 44)),
+            ),
           ),
           const SizedBox(height: 8),
           PickerRow(
@@ -351,4 +371,74 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
     final a = c.agents.where((a) => a.id == s.agent).firstOrNull;
     return a == null ? '${s.agent} ${s.model}'.trim() : '${a.name} ${a.modelName(s.model)}';
   }
+}
+
+
+/// Name, optional private GitHub repo, Create. Pops with a note for the snackbar.
+class _NewProjectSheet extends StatefulWidget {
+  const _NewProjectSheet({required this.controller});
+  final CodingController controller;
+  @override
+  State<_NewProjectSheet> createState() => _NewProjectSheetState();
+}
+
+class _NewProjectSheetState extends State<_NewProjectSheet> {
+  final _name = TextEditingController();
+  bool _github = false;
+  bool _busy = false;
+  String? _error;
+  static final _valid = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _create() async {
+    final name = _name.text.trim();
+    if (!_valid.hasMatch(name)) return setState(() => _error = 'Use letters, digits, dot, dash or underscore, starting with a letter or digit.');
+    setState(() => (_busy = true, _error = null));
+    try {
+      final note = await widget.controller.createProject(name, github: _github);
+      if (mounted) Navigator.of(context).pop(note ?? 'Created $name. It is selected for your new session.');
+    } on CodingException catch (e) {
+      if (mounted) setState(() => (_busy = false, _error = e.message));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: EdgeInsets.fromLTRB(Space.page, 0, Space.page, 16 + MediaQuery.of(context).viewInsets.bottom + MediaQuery.of(context).padding.bottom),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('New project', style: AppText.title),
+        const SizedBox(height: 4),
+        Text('An empty git project in ~/projects on the VM, with a README and a first commit.', style: AppText.label),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _name,
+          autofocus: true,
+          enabled: !_busy,
+          style: AppText.body.copyWith(fontSize: 16),
+          decoration: const InputDecoration(hintText: 'Project name, e.g. my-app'),
+          onSubmitted: (_) => _create(),
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text('Also create a private GitHub repo', style: AppText.bodyStrong),
+          subtitle: Text('On ichakaike-blip, set as origin and pushed', style: AppText.label),
+          value: _github,
+          activeTrackColor: Palette.text,
+          onChanged: _busy ? null : (v) => setState(() => _github = v),
+        ),
+        if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_error!, style: AppText.label.copyWith(color: const Color(0xFFB4233C)))),
+        const SizedBox(height: 8),
+        PillButton('Create project', onTap: _busy ? null : _create, busy: _busy, icon: Icons.add_rounded),
+      ],
+    ),
+  );
 }

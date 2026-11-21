@@ -57,6 +57,8 @@ export class AcpAdapter implements Adapter {
     readonly name: string,
     private cmd: string,
     private args: string[],
+    /** Agent takes a new session/prompt while a turn runs and folds it in (Antigravity "Send Immediately"). */
+    private steerByPrompt = false,
   ) {}
 
   async run(ctx: TurnContext): Promise<TurnResult> {
@@ -66,6 +68,10 @@ export class AcpAdapter implements Adapter {
     let sessionId = '';
     let replaying = false;
     let cancelled = false;
+    // Antigravity ends a turn while a long command keeps running and writes its answer when the command
+    // finishes, outside any turn. Open tool calls and the time of the last update tell when it is really done.
+    const openTools = new Set<string>();
+    let lastActivity = Date.now();
 
     peer.onRequest('session/request_permission', async (p: any) => {
       const tc = p?.toolCall ?? {};
@@ -98,6 +104,11 @@ export class AcpAdapter implements Adapter {
     peer.onNotification('session/update', (p: any) => {
       if (replaying || (sessionId && p?.sessionId !== sessionId)) return;
       const u = p?.update ?? {};
+      lastActivity = Date.now();
+      if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
+        if (u.status === 'completed' || u.status === 'failed') openTools.delete(u.toolCallId);
+        else if (u.status === 'in_progress') openTools.add(u.toolCallId);
+      }
       switch (u.sessionUpdate) {
         case 'agent_message_chunk':
           if (u.content?.type === 'text' && typeof u.content.text === 'string') ctx.text(u.content.text);
@@ -173,7 +184,30 @@ export class AcpAdapter implements Adapter {
       const prompt: any[] = [{ type: 'text', text: ctx.prompt }];
       // Images go to the model directly when the agent accepts them; the prompt text also names their paths.
       if (canImage) for (const im of ctx.images ?? []) prompt.push({ type: 'image', mimeType: im.mime, data: readFileSync(im.abs).toString('base64') });
-      const r: any = await peer.request('session/prompt', { sessionId, prompt });
+      // Steering: a message sent mid-turn goes to the same running agent as another session/prompt. Antigravity
+      // ends the current turn and continues the work with the message. The job ends when the last prompt ends.
+      const extra: Promise<any>[] = [];
+      if (this.steerByPrompt)
+        ctx.setSteer?.(async (text, images) => {
+          if (cancelled || ctx.signal.aborted) return false;
+          const p: any[] = [{ type: 'text', text }];
+          if (canImage) for (const im of images) p.push({ type: 'image', mimeType: im.mime, data: readFileSync(im.abs).toString('base64') });
+          extra.push(peer.request('session/prompt', { sessionId, prompt: p }));
+          return true;
+        });
+      let r: any = await peer.request('session/prompt', { sessionId, prompt });
+      let awaited = 0;
+      while (awaited < extra.length) r = await extra[awaited++];
+      if (this.steerByPrompt) {
+        // Done when every prompt has ended, no command is still running and nothing has arrived for 3 s. A command
+        // that reports nothing for 20 minutes is given up on (the job's own 2-hour limit still applies).
+        const idle = () => Date.now() - lastActivity;
+        while (!cancelled && !ctx.signal.aborted && (awaited < extra.length || (openTools.size > 0 && idle() < 20 * 60_000) || idle() < 3000)) {
+          if (awaited < extra.length) r = await extra[awaited++];
+          else await new Promise((res) => setTimeout(res, 250));
+        }
+      }
+      ctx.setSteer?.(null);
       const stop = String(r?.stopReason ?? 'end_turn');
       if (stop === 'cancelled' || cancelled) return { status: 'cancelled', stopReason: stop };
       if (stop === 'refusal') return { status: 'failed', stopReason: stop, error: 'the model refused this request' };

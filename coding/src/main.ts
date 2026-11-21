@@ -22,7 +22,7 @@ const projects = new Projects(cfg);
 const catalog = new ModelCatalog(cfg.agentPath);
 const adapters = {
   kiro: new AcpAdapter('kiro', 'Kiro', 'kiro-cli', ['acp', '--agent-engine', 'v2']),
-  antigravity: new AcpAdapter('antigravity', 'Antigravity', 'agy', ['acp']),
+  antigravity: new AcpAdapter('antigravity', 'Antigravity', 'agy', ['acp'], true),
   codex: new CodexAdapter('codex'),
 };
 const assertCwd = (cwd: string) => projects.assertCwd(cwd);

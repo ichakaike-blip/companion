@@ -152,6 +152,13 @@ class CodingClient {
   }
 
   Future<List<Project>> projects() async => [for (final p in _items(await _call('GET', '/api/projects'), 'projects')) Project.fromJson(p)];
+  /// Creates an empty git project on the VM; with `github`, also a private GitHub repo. Returns the project and,
+  /// for GitHub, its URL or the error (the local project exists either way).
+  Future<(Project, String?, String?)> createProject(String name, {bool github = false}) async {
+    final m = _map(await _call('POST', '/api/projects', body: {'name': name, if (github) 'github': true}, timeout: const Duration(minutes: 2)));
+    final g = _map(m['github']);
+    return (Project.fromJson(_map(m['project'])), g['url'] as String?, g['error'] as String?);
+  }
   Future<List<Agent>> agents() async => [for (final a in _items(await _call('GET', '/api/agents'), 'agents')) Agent.fromJson(a)];
   Future<List<Session>> sessions() async => [for (final s in _items(await _call('GET', '/api/sessions'), 'sessions')) Session.fromJson(s)];
 

@@ -90,7 +90,7 @@ export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: 
   const node = process.execPath;
   const adapters = {
     kiro: new AcpAdapter('kiro', 'Kiro', node, [join(FIXTURES, 'fake-acp.mjs')]),
-    antigravity: new AcpAdapter('antigravity', 'Antigravity', node, [join(FIXTURES, 'fake-acp.mjs')]),
+    antigravity: new AcpAdapter('antigravity', 'Antigravity', node, [join(FIXTURES, 'fake-acp.mjs')], true),
     codex: new CodexAdapter(node, [join(FIXTURES, 'fake-codex.mjs')]),
   };
   const assertCwd = (c: string) => projects.assertCwd(c);
