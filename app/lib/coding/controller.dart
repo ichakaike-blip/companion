@@ -37,6 +37,24 @@ class CodingController extends ChangeNotifier {
   String? projectId;
   String? agentId;
   String? modelId;
+  List<AgentUsage>? usage;
+  String? usageError;
+  bool usageLoading = false;
+  Future<void> loadUsage({bool fresh = false}) async {
+    final c = _client;
+    if (c == null || usageLoading) return;
+    usageLoading = true;
+    _notify();
+    try {
+      usage = await c.usage(fresh: fresh);
+      usageError = null;
+    } on CodingException catch (e) {
+      usageError = e.message;
+    } finally {
+      usageLoading = false;
+      _notify();
+    }
+  }
   /// Permission mode for the next new session.
   PermissionMode mode = PermissionMode.ask;
 
@@ -247,7 +265,7 @@ enum ItemKind { user, assistant, tool, status, approval, error, result, note }
 
 /// One row of the transcript, built from events.
 class TranscriptItem {
-  TranscriptItem(this.kind, this.text, {this.jobId, this.title, this.status, this.detail, this.approvalId, this.seq = 0, this.fromDeltas = false});
+  TranscriptItem(this.kind, this.text, {this.jobId, this.title, this.status, this.detail, this.approvalId, this.seq = 0, this.fromDeltas = false, this.files = const [], this.steered = false});
   final ItemKind kind;
   String text;
   final String? jobId;
@@ -257,6 +275,10 @@ class TranscriptItem {
   final String? approvalId;
   final int seq;
   bool fromDeltas;
+  /// Names of files sent with a user message.
+  final List<String> files;
+  /// A user message sent while the agent was working.
+  final bool steered;
 }
 
 const _hiddenTypes = {'heartbeat', 'ping', 'terminal'};
@@ -278,7 +300,11 @@ List<TranscriptItem> buildTranscript(Iterable<CodingEvent> events) {
     switch (e.type) {
       case 'user':
         final t = e.field('text') ?? '';
-        if (t.isNotEmpty) out.add(TranscriptItem(ItemKind.user, t, jobId: jobId, seq: e.seq));
+        final files = [
+          for (final f in (e.map['attachments'] is List ? e.map['attachments'] as List : const []))
+            if (f is Map && f['name'] is String) f['name'] as String,
+        ];
+        if (t.isNotEmpty || files.isNotEmpty) out.add(TranscriptItem(ItemKind.user, t, jobId: jobId, seq: e.seq, files: files, steered: e.map['steer'] != null));
       case 'assistant':
         final t = e.field('text') ?? '';
         if (t.isEmpty) continue;
@@ -525,13 +551,18 @@ class SessionState extends ChangeNotifier {
     _notify();
   }
 
-  Future<String?> send(String prompt, {bool needsEmulator = false}) async {
+  /// Sends a prompt (and files). While the agent is working, the message steers it instead of queueing:
+  /// `onInfo` gets a short note saying how. Returns an error message, or null.
+  Future<String?> send(String prompt, {bool needsEmulator = false, List<OutgoingFile> files = const [], void Function(String)? onInfo}) async {
     final p = prompt.trim();
-    if (p.isEmpty || sending) return null;
+    if ((p.isEmpty && files.isEmpty) || sending) return null;
     sending = true;
     _notify();
     try {
-      final j = await _client.sendMessage(sessionId, p, needsEmulator: needsEmulator);
+      final r = await _client.postMessage(sessionId, p, needsEmulator: needsEmulator, files: files, steer: activeJob != null);
+      final j = r.job;
+      if (r.steered == 'added') onInfo?.call('Added to what the agent is doing now.');
+      if (r.steered == 'interrupted') onInfo?.call('Stopped the current step; your message runs next in the same conversation.');
       jobs = [...jobs.where((x) => x.id != j.id), j];
       if (live != Live.live && !_paused) reconnect();
       return null;

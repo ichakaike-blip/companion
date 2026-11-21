@@ -166,6 +166,11 @@ export class Store {
         id TEXT PRIMARY KEY, ts TEXT NOT NULL, owner TEXT NOT NULL, session_id TEXT NOT NULL, job_ref TEXT, event TEXT NOT NULL,
         grant_ids TEXT NOT NULL, approval_id TEXT, label TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS grant_audit_session ON grant_audit(session_id, ts);
+      -- Attachments sent with a prompt (paths inside the checkout, no file bytes) and delegated child jobs.
+      CREATE TABLE IF NOT EXISTS job_files (job_id TEXT PRIMARY KEY REFERENCES jobs(id), files TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS delegations (
+        child_session_id TEXT PRIMARY KEY REFERENCES sessions(id), child_job_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
+        parent_job_id TEXT NOT NULL, created_at TEXT NOT NULL);
     `);
   }
 
@@ -251,6 +256,27 @@ export class Store {
     return row;
   }
 
+  setJobFiles(jobId: string, files: unknown[]) {
+    this.db.prepare('INSERT OR REPLACE INTO job_files (job_id, files) VALUES (?, ?)').run(jobId, JSON.stringify(files));
+  }
+  jobFiles<T = unknown>(jobId: string): T[] {
+    const r = this.db.prepare('SELECT files FROM job_files WHERE job_id = ?').get(jobId) as { files: string } | undefined;
+    try {
+      return r ? (JSON.parse(r.files) as T[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  addDelegation(d: { child_session_id: string; child_job_id: string; parent_session_id: string; parent_job_id: string }) {
+    this.db
+      .prepare('INSERT INTO delegations (child_session_id, child_job_id, parent_session_id, parent_job_id, created_at) VALUES (?,?,?,?,?)')
+      .run(d.child_session_id, d.child_job_id, d.parent_session_id, d.parent_job_id, now());
+  }
+  delegation(childSessionId: string) {
+    return this.db.prepare('SELECT * FROM delegations WHERE child_session_id = ?').get(childSessionId) as
+      | { child_session_id: string; child_job_id: string; parent_session_id: string; parent_job_id: string; created_at: string }
+      | undefined;
+  }
   getJob(id: string): JobRow | undefined {
     return this.db.prepare('SELECT * FROM jobs WHERE id = ?').get(id) as JobRow | undefined;
   }

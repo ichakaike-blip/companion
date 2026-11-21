@@ -46,6 +46,9 @@
     resolvingApprovals: new Set(),
     requestingTerminalCmd: false,
     drawerOpen: false,
+    pendingFiles: [],
+    usage: null,
+    usageLoading: false,
     form: {
       project: '',
       agent: '',
@@ -109,6 +112,11 @@
     composerMetaRow: $('composer-meta-row'),
     btnComposerOptions: $('btn-composer-options'),
     chkNeedsEmulator: $('chk-needs-emulator'),
+    btnAttach: $('btn-attach'),
+    fileInput: $('file-input'),
+    composerFiles: $('composer-files'),
+    usageList: $('usage-list'),
+    btnRefreshUsage: $('btn-refresh-usage'),
     composerHint: $('composer-hint'),
     promptForm: $('prompt-form'),
     promptInput: $('prompt-input'),
@@ -732,6 +740,7 @@
       state.bootstrapped = true;
       dom.app.dataset.state = 'ready';
       initFormDefaults();
+      void loadUsage(false);
       // The last mode you picked (new session or session switch) is the default for the next session.
       if (data.prefs && MODES.some((m) => m.id === data.prefs.mode)) state.form.mode = data.prefs.mode;
       hideBanner();
@@ -1135,20 +1144,27 @@
     ev.preventDefault();
     if (!state.activeSessionId || state.submittingPrompt) return;
     const prompt = dom.promptInput.value.trim();
-    if (!prompt) return;
-
+    const files = state.pendingFiles.slice();
+    if (!prompt && !files.length) return;
     const needsEmulator = Boolean(dom.chkNeedsEmulator.checked);
     state.submittingPrompt = true;
     updateComposerState();
-
     try {
-      const body = needsEmulator ? { prompt, needsEmulator: true } : { prompt };
+      const body = { prompt };
+      if (needsEmulator) body.needsEmulator = true;
+      // Sent while the agent works: steer it instead of queueing behind it.
+      if (getActiveJob()) body.steer = true;
+      if (files.length) body.attachments = files.map((f) => ({ name: f.name, mime: f.mime, data: f.data }));
       const res = await apiFetch(`/api/sessions/${encodeURIComponent(state.activeSessionId)}/messages`, {
         method: 'POST',
         body,
       });
       dom.promptInput.value = '';
       autoResizeTextarea();
+      state.pendingFiles = state.pendingFiles.filter((f) => !files.includes(f));
+      renderPendingFiles();
+      if (res && res.steered === 'added') showToast('Added to what the agent is doing now.');
+      if (res && res.steered === 'interrupted') showToast('Stopped the current step; your message runs next in the same conversation.');
       if (res && res.job) {
         const existingIdx = state.jobs.findIndex((j) => j.id === res.job.id);
         if (existingIdx >= 0) state.jobs[existingIdx] = res.job;
@@ -1166,6 +1182,113 @@
     } finally {
       state.submittingPrompt = false;
       updateComposerState();
+    }
+  }
+
+  const MAX_FILE_BYTES = 10 * 1024 * 1024;
+  function readAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ''));
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+  async function handleFilesPicked() {
+    const picked = Array.from(dom.fileInput.files || []);
+    dom.fileInput.value = '';
+    for (const f of picked) {
+      if (state.pendingFiles.length >= 6) {
+        showToast('Up to 6 files per message.');
+        break;
+      }
+      if (f.size > MAX_FILE_BYTES) {
+        showToast(`${f.name} is over 10 MB.`);
+        continue;
+      }
+      try {
+        state.pendingFiles.push({ name: f.name, mime: f.type || 'text/plain', data: await readAsBase64(f) });
+      } catch {
+        showToast(`Couldn't read ${f.name}.`);
+      }
+    }
+    renderPendingFiles();
+  }
+  function renderPendingFiles() {
+    clear(dom.composerFiles);
+    dom.composerFiles.hidden = !state.pendingFiles.length;
+    state.pendingFiles.forEach((f, i) => {
+      dom.composerFiles.appendChild(
+        el('span', { className: 'file-chip' }, [
+          el('span', { text: f.name, title: f.name }),
+          el('button', {
+            type: 'button',
+            className: 'icon-btn',
+            'aria-label': `Remove ${f.name}`,
+            text: '×',
+            onClick: () => {
+              state.pendingFiles.splice(i, 1);
+              renderPendingFiles();
+            },
+          }),
+        ])
+      );
+    });
+    updateComposerState();
+  }
+  function pct(v) {
+    return v === null || v === undefined ? '—' : `${Number.isInteger(v) ? v : Number(v).toFixed(1)}% used`;
+  }
+  function resetText(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const ms = d.getTime() - Date.now();
+    if (ms > 0 && ms < 3600000) return `resets in ${Math.round(ms / 60000)} min`;
+    if (ms > 0 && ms < 86400000) return `resets in ${Math.round(ms / 3600000)} h`;
+    return `resets ${d.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
+  }
+  function renderUsage() {
+    clear(dom.usageList);
+    if (state.usageLoading && !state.usage) {
+      dom.usageList.appendChild(el('p', { className: 'usage-sub', text: 'Reading usage…' }));
+      return;
+    }
+    for (const a of state.usage || []) {
+      const name = { kiro: 'Kiro', antigravity: 'Antigravity', codex: 'Codex' }[a.agent] || a.agent;
+      const box = el('div', {}, [el('div', { className: 'usage-agent', text: [name, a.plan].filter(Boolean).join(' · ') })]);
+      if (!a.ok) box.appendChild(el('div', { className: 'usage-sub', text: a.error || 'Not available' }));
+      for (const m of a.meters || []) {
+        const used = Math.max(0, Math.min(100, Number(m.usedPercent) || 0));
+        const sub = [a.agent === 'kiro' ? m.detail : null, resetText(m.resetsAt)].filter(Boolean).join(' · ');
+        box.appendChild(
+          el('div', { className: 'usage-meter' }, [
+            el('span', { text: m.label }),
+            el('span', { text: pct(m.usedPercent) }),
+            el('div', { className: `usage-bar${used >= 90 ? ' full' : ''}`, role: 'progressbar', 'aria-valuenow': String(used), 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-label': `${name} ${m.label}` }, [
+              el('span', { style: `width:${used}%` }),
+            ]),
+            sub ? el('span', { className: 'usage-sub', text: sub }) : null,
+          ])
+        );
+      }
+      if (a.note) box.appendChild(el('div', { className: 'usage-sub', text: a.note }));
+      dom.usageList.appendChild(box);
+    }
+  }
+  async function loadUsage(fresh) {
+    if (state.usageLoading) return;
+    state.usageLoading = true;
+    dom.btnRefreshUsage.disabled = true;
+    renderUsage();
+    try {
+      const r = await apiFetch(fresh ? '/api/usage?fresh=1' : '/api/usage', { method: 'GET' });
+      state.usage = Array.isArray(r && r.usage) ? r.usage : [];
+    } catch (err) {
+      state.usage = [{ agent: 'usage', ok: false, meters: [], error: err instanceof Error ? err.message : 'Could not read usage.' }];
+    } finally {
+      state.usageLoading = false;
+      dom.btnRefreshUsage.disabled = false;
+      renderUsage();
     }
   }
 
@@ -1503,7 +1626,8 @@
 
       if (ev.type === 'user') {
         const text = typeof d === 'string' ? d : String(d.text ?? '');
-        if (text) items.push({ kind: 'user', text, ts: ev.ts, job_id: ev.job_id });
+        const files = Array.isArray(d.attachments) ? d.attachments.map((f) => String(f && f.name ? f.name : '')).filter(Boolean) : [];
+        if (text || files.length) items.push({ kind: 'user', text, files, steered: Boolean(d.steer), ts: ev.ts, job_id: ev.job_id });
         continue;
       }
 
@@ -1658,7 +1782,11 @@
       if (item.kind === 'user') {
         dom.chatTimeline.appendChild(
           el('div', { className: 'msg-row msg-user' }, [
-            el('div', { className: 'msg-bubble' }, [el('p', { style: 'margin:0;white-space:pre-wrap;', text: item.text })]),
+            el('div', { className: 'msg-bubble' }, [
+              item.steered ? el('span', { className: 'msg-steer', text: 'sent while working' }) : null,
+              item.text ? el('p', { style: 'margin:0;white-space:pre-wrap;', text: item.text }) : null,
+              item.files && item.files.length ? el('p', { className: 'msg-files', text: `📎 ${item.files.join(', ')}` }) : null,
+            ]),
             item.ts ? el('span', { className: 'msg-time', text: formatShortTime(item.ts) }) : null,
           ])
         );
@@ -2214,11 +2342,13 @@
 
   function updateComposerState() {
     const hasSession = Boolean(state.activeSessionId);
-    const hasText = dom.promptInput.value.trim().length > 0;
+    const hasText = dom.promptInput.value.trim().length > 0 || state.pendingFiles.length > 0;
     dom.promptInput.disabled = !hasSession;
-    dom.promptInput.placeholder = hasSession
-      ? `Message ${state.activeSession ? state.activeSession.agent : 'agent'}…`
-      : 'Start or select a session first…';
+    dom.promptInput.placeholder = !hasSession
+      ? 'Start or select a session first…'
+      : getActiveJob()
+        ? 'Steer the agent while it works…'
+        : `Message ${state.activeSession ? state.activeSession.agent : 'agent'}…`;
     dom.btnSendPrompt.disabled = !hasSession || !hasText || state.submittingPrompt;
   }
 
@@ -2325,6 +2455,9 @@
       renderNewSessionModal();
     });
     dom.newSessionForm.addEventListener('submit', handleCreateSession);
+    dom.btnAttach.addEventListener('click', () => dom.fileInput.click());
+    dom.fileInput.addEventListener('change', () => void handleFilesPicked());
+    dom.btnRefreshUsage.addEventListener('click', () => void loadUsage(true));
 
     // Artifact modal
     dom.btnCloseArtifact.addEventListener('click', closeArtifactModal);

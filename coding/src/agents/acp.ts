@@ -1,6 +1,7 @@
 import { RpcPeer } from './rpc.js';
 import { BUILD_CMD, type Adapter, type TurnContext, type TurnResult } from './types.js';
 import { clip } from '../sanitize.js';
+import { readFileSync } from 'node:fs';
 
 /** Pulls a short human-readable detail out of an ACP tool call / update. */
 export function acpToolDetail(u: any): string {
@@ -33,6 +34,9 @@ export function acpPaths(u: any): string[] {
 
 /** Normalises ACP tool kinds (and Kiro's tool names when the kind is missing) to policy kinds. */
 export function acpKind(kind: unknown, toolName?: string): string {
+  // Companion's own "ask another agent" tools (mcp-delegate.ts), whatever kind the CLI labels them with.
+  if (/(^|[\/_@ ])ask_agent\b/.test(toolName ?? '')) return 'delegate';
+  if (/(^|[\/_@ ])agent_status\b/.test(toolName ?? '')) return 'delegate_status';
   if (typeof kind === 'string' && kind) return kind === 'switch_mode' ? 'other' : kind;
   const n = (toolName ?? '').toLowerCase();
   if (/shell|bash|exec|command|terminal/.test(n)) return 'execute';
@@ -138,10 +142,12 @@ export class AcpAdapter implements Adapter {
         clientInfo: { name: 'companion-coding', version: '0.1.0' },
       });
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
+      const canImage = Boolean(init?.agentCapabilities?.promptCapabilities?.image);
+      const mcpServers = ctx.mcpServers ?? [];
       if (ctx.agentSessionId && canLoad) {
         replaying = true;
         try {
-          await peer.request('session/load', { sessionId: ctx.agentSessionId, cwd: ctx.cwd, mcpServers: [] });
+          await peer.request('session/load', { sessionId: ctx.agentSessionId, cwd: ctx.cwd, mcpServers });
           sessionId = ctx.agentSessionId;
         } catch (e) {
           ctx.emit('tool', { id: 'resume', title: 'Could not resume the earlier conversation; starting a new one', status: 'info', detail: clip((e as Error).message, 300) });
@@ -152,7 +158,7 @@ export class AcpAdapter implements Adapter {
         ctx.emit('tool', { id: 'resume', title: `${this.name} does not support resuming over ACP; this turn starts a new conversation`, status: 'info' });
       }
       if (!sessionId) {
-        const s: any = await peer.request('session/new', { cwd: ctx.cwd, mcpServers: [] });
+        const s: any = await peer.request('session/new', { cwd: ctx.cwd, mcpServers });
         sessionId = String(s?.sessionId ?? '');
         if (!sessionId) throw new Error('agent returned no session id');
       }
@@ -164,7 +170,10 @@ export class AcpAdapter implements Adapter {
         return { status: 'failed', error: `${this.name} rejected model "${ctx.model}": ${clip((e as Error).message, 300)}` };
       }
       if (ctx.signal.aborted) return { status: 'cancelled' };
-      const r: any = await peer.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: ctx.prompt }] });
+      const prompt: any[] = [{ type: 'text', text: ctx.prompt }];
+      // Images go to the model directly when the agent accepts them; the prompt text also names their paths.
+      if (canImage) for (const im of ctx.images ?? []) prompt.push({ type: 'image', mimeType: im.mime, data: readFileSync(im.abs).toString('base64') });
+      const r: any = await peer.request('session/prompt', { sessionId, prompt });
       const stop = String(r?.stopReason ?? 'end_turn');
       if (stop === 'cancelled' || cancelled) return { status: 'cancelled', stopReason: stop };
       if (stop === 'refusal') return { status: 'failed', stopReason: stop, error: 'the model refused this request' };

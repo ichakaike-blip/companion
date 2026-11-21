@@ -154,8 +154,19 @@ export class CodexAdapter implements Adapter {
         return { status: 'failed', error: `Codex would use model "${res.model}" instead of "${ctx.model}"; not continuing` };
       }
       if (ctx.signal.aborted) return { status: 'cancelled' };
-      const t: any = await peer.request('turn/start', { threadId, input: [{ type: 'text', text: ctx.prompt, text_elements: [] }] });
+      const input = (text: string, images: Array<{ abs: string }>) => [{ type: 'text', text, text_elements: [] }, ...images.map((im) => ({ type: 'localImage', path: im.abs }))];
+      const t: any = await peer.request('turn/start', { threadId, input: input(ctx.prompt, ctx.images ?? []) });
       turnId = String(t?.turn?.id ?? '');
+      // Messages sent while this turn runs are added to it (Codex turn/steer), not queued.
+      ctx.setSteer?.(async (text, images) => {
+        if (!threadId || !turnId || cancelled || ctx.signal.aborted) return false;
+        try {
+          await peer.request('turn/steer', { threadId, expectedTurnId: turnId, input: input(text, images) });
+          return true;
+        } catch {
+          return false;
+        }
+      });
       if (ctx.signal.aborted) onAbort();
       return await done;
     } catch (e) {
@@ -163,6 +174,7 @@ export class CodexAdapter implements Adapter {
       const tail = peer.stderr().split('\n').filter(Boolean).slice(-3).join(' | ');
       return { status: 'failed', error: clip(`${(e as Error).message}${tail ? ` — ${tail}` : ''}`, 600) };
     } finally {
+      ctx.setSteer?.(null);
       ctx.signal.removeEventListener('abort', onAbort);
       await peer.kill(2000);
     }

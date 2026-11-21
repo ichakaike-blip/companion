@@ -25,13 +25,15 @@ process.stdin.on('data', (d) => {
 });
 
 let cwd = '';
+let mcp = [];
 async function handle(m) {
   const p = m.params ?? {};
   switch (m.method) {
-    case 'initialize': return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
-    case 'session/new': cwd = p.cwd; return send({ id: m.id, result: { sessionId: 'fake-sess-1' } });
+    case 'initialize': return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } });
+    case 'session/new': cwd = p.cwd; mcp = p.mcpServers ?? []; return send({ id: m.id, result: { sessionId: 'fake-sess-1' } });
     case 'session/load':
       cwd = p.cwd;
+      mcp = p.mcpServers ?? [];
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAYED HISTORY' } });
       return send({ id: m.id, result: {} });
     case 'session/set_model':
@@ -41,6 +43,34 @@ async function handle(m) {
     case 'session/prompt': {
       const text = p.prompt[0].text;
       const sid = p.sessionId;
+      const images = p.prompt.filter((b) => b.type === 'image');
+      if (images.length) update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `IMAGES:${images.length}:${images[0].mimeType}:${images[0].data.length} ` } });
+      if (text === 'MCP') {
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `MCP:${JSON.stringify(mcp.map((s) => ({ name: s.name, env: s.env.map((e) => e.name) })))}` } });
+        return send({ id: m.id, result: { stopReason: 'end_turn' } });
+      }
+      if (text.startsWith('DELEGATE ')) {
+        // Calls the real tool server like an agent would: ask_agent, then print the reply.
+        const srv = mcp.find((s) => s.name === 'companion');
+        const env = Object.fromEntries(srv.env.map((e) => [e.name, e.value]));
+        const toolCall = { toolCallId: 't9', title: 'companion/ask_agent', kind: 'other', rawInput: {}, _meta: { kiro: { toolName: '@companion/ask_agent' } } };
+        const perm = await ask('session/request_permission', { sessionId: sid, toolCall, options: [{ optionId: 'allow_once', name: 'Yes', kind: 'allow_once' }, { optionId: 'reject_once', name: 'No', kind: 'reject_once' }] });
+        if (perm.result?.outcome?.optionId !== 'allow_once') {
+          update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DELEGATE DENIED' } });
+          return send({ id: m.id, result: { stopReason: 'end_turn' } });
+        }
+        const { spawn } = await import('node:child_process');
+        const child = spawn(srv.command, srv.args, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+        let out = '';
+        child.stdout.on('data', (d) => (out += d));
+        const [, agent, ...rest] = text.split(' ');
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ask_agent', arguments: { agent, prompt: rest.join(' '), wait_seconds: 20 } } }) + '\n');
+        while (!out.includes('\n')) await new Promise((r) => setTimeout(r, 20));
+        child.kill();
+        const res = JSON.parse(out.split('\n')[0]).result;
+        update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `TOOL:${res.isError ? 'error' : 'ok'}\n${res.content[0].text}` } });
+        return send({ id: m.id, result: { stopReason: 'end_turn' } });
+      }
       update(sid, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'SECRET THOUGHT' } });
       if (text.startsWith('WRITE ')) {
         const file = text.slice(6).trim();

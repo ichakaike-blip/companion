@@ -1,6 +1,7 @@
 /// Typed views over the Coding API JSON (see ~/coding-api-contract.txt). Parsing is lenient: a missing
 /// or oddly typed field falls back to an empty value instead of throwing, so a newer server doesn't crash the tab.
 library;
+import 'dart:convert';
 
 String _s(Object? v, [String fallback = '']) => v == null ? fallback : v.toString();
 String? _ns(Object? v) => v?.toString();
@@ -105,6 +106,58 @@ class Session {
     createdAt: createdAt,
     updatedAt: updatedAt,
     worktreeBranch: worktreeBranch,
+  );
+}
+
+/// A file picked to send with a prompt.
+class OutgoingFile {
+  OutgoingFile(this.name, this.mime, this.bytes);
+  final String name;
+  final String mime;
+  final List<int> bytes;
+  bool get isImage => mime.startsWith('image/');
+  Map<String, dynamic> toJson() => {'name': name, 'mime': mime, 'data': base64Encode(bytes)};
+}
+
+class SentMessage {
+  const SentMessage(this.job, this.steered);
+  final Job job;
+  /// "added" (into the running turn), "interrupted" (current turn stopped, this runs next) or null (queued/started).
+  final String? steered;
+}
+
+class UsageMeter {
+  const UsageMeter({required this.label, this.usedPercent, this.detail, this.resetsAt});
+  final String label;
+  final double? usedPercent;
+  final String? detail;
+  final DateTime? resetsAt;
+  factory UsageMeter.fromJson(Map<String, dynamic> j) => UsageMeter(
+    label: _s(j['label']),
+    usedPercent: j['usedPercent'] is num ? (j['usedPercent'] as num).toDouble() : null,
+    detail: _ns(j['detail']),
+    resetsAt: DateTime.tryParse(_s(j['resetsAt'])),
+  );
+}
+
+class AgentUsage {
+  const AgentUsage({required this.agent, required this.ok, this.plan, this.meters = const [], this.note, this.error, this.checkedAt});
+  final String agent;
+  final bool ok;
+  final String? plan;
+  final List<UsageMeter> meters;
+  final String? note;
+  final String? error;
+  final DateTime? checkedAt;
+  String get name => const {'kiro': 'Kiro', 'antigravity': 'Antigravity', 'codex': 'Codex'}[agent] ?? agent;
+  factory AgentUsage.fromJson(Map<String, dynamic> j) => AgentUsage(
+    agent: _s(j['agent']),
+    ok: j['ok'] == true,
+    plan: _ns(j['plan']),
+    meters: [for (final m in _list(j['meters'])) UsageMeter.fromJson(m)],
+    note: _ns(j['note']),
+    error: _ns(j['error']),
+    checkedAt: DateTime.tryParse(_s(j['checkedAt'])),
   );
 }
 

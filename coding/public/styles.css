@@ -1275,6 +1275,81 @@ a:focus-visible,
   overflow-wrap: anywhere;
 }
 
+.composer-files {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 0 8px;
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  min-height: 32px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-chip button {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 50%;
+}
+.msg-files {
+  margin: 4px 0 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.msg-steer {
+  display: block;
+  font-size: 11px;
+  opacity: 0.7;
+}
+.usage-panel {
+  padding: 0 0 8px;
+}
+.usage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 16px;
+  font-size: 12px;
+}
+.usage-agent {
+  font-weight: 700;
+  font-size: 13px;
+}
+.usage-meter {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+}
+.usage-bar {
+  grid-column: 1 / -1;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--text);
+}
+.usage-bar.full > span {
+  background: #b4233c;
+}
+.usage-sub {
+  grid-column: 1 / -1;
+  color: var(--secondary);
+}
 .mode-section {
   margin-bottom: 12px;
 }

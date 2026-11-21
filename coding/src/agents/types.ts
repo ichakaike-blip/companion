@@ -10,6 +10,12 @@ export interface TurnContext {
   model: string;
   mode: PermissionMode;
   prompt: string;
+  /** Images sent with the prompt (also described in the prompt text with their paths in the checkout). */
+  images?: Array<{ mime: string; abs: string }>;
+  /** Extra tool servers for this turn (the "ask another agent" tool). ACP agents get them on session/new and load. */
+  mcpServers?: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
+  /** The adapter registers how to add a message to the running turn (Codex turn/steer); null when it can't. */
+  setSteer?(fn: ((text: string, images: Array<{ mime: string; abs: string }>) => Promise<boolean>) | null): void;
   /** CLI conversation id from an earlier turn, when the CLI supports resuming. */
   agentSessionId: string | null;
   agentPath: string;

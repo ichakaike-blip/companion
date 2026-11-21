@@ -47,6 +47,13 @@
 
       <div id="sessions-list" class="sessions-list" role="list" aria-label="Coding sessions"></div>
 
+      <section id="usage-panel" class="usage-panel" aria-label="Plan usage">
+        <div class="sidebar-section-header">
+          <span class="section-caption">Plan usage</span>
+          <button id="btn-refresh-usage" class="text-btn" type="button" aria-label="Refresh plan usage">Refresh</button>
+        </div>
+        <div id="usage-list" class="usage-list"></div>
+      </section>
       <div class="sidebar-footer">
         <div class="owner-meta">
           <span id="owner-badge" class="owner-pill" title="Signed-in owner">Connecting…</span>
@@ -145,14 +152,17 @@
           <!-- Composer -->
           <div id="composer-wrap" class="composer-wrap">
             <div id="composer-meta-row" class="composer-meta-row" hidden>
+              <button id="btn-attach" class="toggle-chip" type="button">Attach photo or file</button>
+              <input id="file-input" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md,.json,.csv,.log,.yaml,.yml" hidden>
               <label class="toggle-chip" for="chk-needs-emulator">
                 <input id="chk-needs-emulator" type="checkbox">
                 <span>Needs Android emulator</span>
               </label>
               <span id="composer-hint" class="composer-hint"></span>
             </div>
+            <div id="composer-files" class="composer-files" hidden></div>
             <form id="prompt-form" class="composer-form" novalidate>
-              <button id="btn-composer-options" class="icon-btn composer-opt-btn" type="button" aria-label="Prompt options" aria-expanded="false" aria-controls="composer-meta-row">
+              <button id="btn-composer-options" class="icon-btn composer-opt-btn" type="button" aria-label="Attach files and prompt options" aria-expanded="false" aria-controls="composer-meta-row">
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
               </button>
               <label class="sr-only" for="prompt-input">Coding prompt</label>

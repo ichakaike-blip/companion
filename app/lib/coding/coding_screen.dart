@@ -131,7 +131,7 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
           ),
           const SizedBox(height: 16),
           _status(),
-          if (connected) ...[const SizedBox(height: Space.gap), _newSession(), const SizedBox(height: Space.gap), _resultsCard(), ..._history()],
+          if (connected) ...[const SizedBox(height: Space.gap), _newSession(), const SizedBox(height: Space.gap), _resultsCard(), const SizedBox(height: Space.gap), _usageCard(), ..._history()],
         ],
       );
     },
@@ -219,6 +219,82 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
           const SizedBox(height: 8),
           if (_createError != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(_createError!, style: AppText.label.copyWith(color: errorRed))),
           PillButton('Start session', icon: Icons.play_arrow_rounded, busy: _creating, onTap: ready ? _create : null),
+        ],
+      ),
+    );
+  }
+
+  static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  String _when(DateTime d) {
+    final l = d.toLocal();
+    final left = l.difference(DateTime.now());
+    if (left.inMinutes < 60 && !left.isNegative) return 'in ${left.inMinutes} min';
+    if (left.inHours < 24 && !left.isNegative) return 'in ${left.inHours} h';
+    return '${l.day} ${_months[l.month - 1]}';
+  }
+
+  /// Plan usage for each agent, read on the VM from the CLIs' own account commands.
+  Widget _usageCard() {
+    if (c.usage == null && !c.usageLoading && c.usageError == null) WidgetsBinding.instance.addPostFrameCallback((_) => c.loadUsage());
+    final u = c.usage ?? const <AgentUsage>[];
+    return SurfaceCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Plan usage', style: AppText.bodyStrong)),
+              if (c.usageLoading)
+                const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Palette.text))
+              else
+                RoundIconButton(icon: Icons.refresh_rounded, label: 'Refresh usage', onTap: () => c.loadUsage(fresh: true)),
+            ],
+          ),
+          if (c.usageError != null) Text('Couldn\'t read usage: ${c.usageError}', style: AppText.label),
+          for (final a in u) ...[
+            const SizedBox(height: 12),
+            Text([a.name, ?a.plan].join(' · '), style: AppText.cardLabel),
+            if (!a.ok) Text(a.error ?? 'Not available', style: AppText.label),
+            for (final m in a.meters)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(flex: 3, child: Text(m.label, style: AppText.label.copyWith(color: Palette.text))),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          flex: 2,
+                          child: Text(
+                            m.usedPercent == null ? '—' : '${m.usedPercent!.toStringAsFixed(m.usedPercent! % 1 == 0 ? 0 : 1)}% used',
+                            style: AppText.label,
+                            textAlign: TextAlign.end,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(3),
+                      child: LinearProgressIndicator(
+                        value: ((m.usedPercent ?? 0) / 100).clamp(0, 1).toDouble(),
+                        minHeight: 6,
+                        backgroundColor: Palette.surfacePressed,
+                        color: (m.usedPercent ?? 0) >= 90 ? const Color(0xFFB4233C) : Palette.text,
+                      ),
+                    ),
+                    if (m.detail != null || m.resetsAt != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text([if (a.agent == 'kiro') ?m.detail, if (m.resetsAt != null) 'resets ${_when(m.resetsAt!)}'].join(' · '), style: AppText.caption),
+                      ),
+                  ],
+                ),
+              ),
+            if (a.note != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(a.note!, style: AppText.label)),
+          ],
         ],
       ),
     );

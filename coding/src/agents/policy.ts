@@ -74,6 +74,12 @@ export function decide(mode: PermissionMode, cwd: string, a: ActionRequest): Ver
       if (mode === 'auto') return { verdict: 'allow', risk: 'low', reason: 'command (approve for me)' };
       return { verdict: 'ask', risk: 'medium', reason: 'commands always need approval' };
     }
+    case 'delegate':
+      // Starts another agent in this checkout; its own actions are approved separately.
+      if (mode === 'auto') return { verdict: 'allow', risk: 'low', reason: 'asks another agent (approve for me)' };
+      return { verdict: 'ask', risk: 'medium', reason: 'hands work to another agent in this project' };
+    case 'delegate_status':
+      return { verdict: 'allow', risk: 'low', reason: 'reads another agent\'s progress' };
     case 'fetch':
       if (mode === 'auto') return { verdict: 'allow', risk: 'low', reason: 'network read (approve for me)' };
       return { verdict: 'ask', risk: 'medium', reason: 'network access' };

@@ -6,6 +6,7 @@ const pending = new Map();
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const ask = (method, params) => new Promise((r) => { const id = nextId++; pending.set(id, r); send({ id, method, params }); });
 let interrupted = false;
+let steered = '';
 let threadSettings = null;
 
 process.stdin.on('data', (d) => {
@@ -31,6 +32,10 @@ async function handle(m) {
       threadSettings = p;
       return send({ id: m.id, result: { thread: { id: p.threadId ?? 'thread-1' }, model: p.model, cwd: p.cwd, approvalPolicy: p.approvalPolicy, sandbox: { type: p.sandbox } } });
     case 'turn/interrupt': interrupted = true; return send({ id: m.id, result: {} });
+    case 'turn/steer':
+      if (p.expectedTurnId !== 'turn-1') return send({ id: m.id, error: { code: -32600, message: 'wrong turn' } });
+      steered = `${p.input[0].text}${p.input.length > 1 ? ` +${p.input.length - 1} image` : ''}`;
+      return send({ id: m.id, result: { turnId: 'turn-1' } });
     case 'turn/start': {
       const text = p.input[0].text;
       send({ id: m.id, result: { turn: { id: 'turn-1', status: 'inProgress', items: [] } } });
@@ -45,7 +50,11 @@ async function handle(m) {
         return send({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn-1', status: 'completed', error: null } } });
       }
       if (text === 'SLEEP') {
-        for (let n = 0; n < 600 && !interrupted; n++) await new Promise((r) => setTimeout(r, 50));
+        for (let n = 0; n < 600 && !interrupted && !steered; n++) await new Promise((r) => setTimeout(r, 50));
+        if (steered) {
+          send({ method: 'item/agentMessage/delta', params: { threadId: tid, turnId: 'turn-1', itemId: 'm1', delta: `steered: ${steered}` } });
+          return send({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn-1', status: 'completed', error: null } } });
+        }
         return send({ method: 'turn/completed', params: { threadId: tid, turn: { id: 'turn-1', status: 'interrupted', error: null } } });
       }
       send({ method: 'item/started', params: { threadId: tid, turnId: 'turn-1', item: { type: 'reasoning', id: 'r1', summary: ['SECRET THOUGHT'], content: [] } } });

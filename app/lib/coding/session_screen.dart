@@ -1,5 +1,7 @@
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../ui/pressable.dart';
 import '../ui/rich_reply.dart';
@@ -27,6 +29,8 @@ class _SessionScreenState extends State<SessionScreen> {
   final _command = TextEditingController();
   final _scroll = ScrollController();
   bool _emulator = false;
+  final _files = <OutgoingFile>[];
+  static const _maxFileBytes = 10 * 1024 * 1024;
   int _itemCount = 0;
   int _textLength = 0;
 
@@ -65,15 +69,135 @@ class _SessionScreenState extends State<SessionScreen> {
 
   Future<void> _send() async {
     final text = _prompt.text;
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty && _files.isEmpty) return;
     HapticFeedback.lightImpact();
-    final err = await s.send(text, needsEmulator: _emulator);
+    final files = List.of(_files);
+    final err = await s.send(text, needsEmulator: _emulator, files: files, onInfo: _say);
     if (err == null) {
       _prompt.clear();
+      setState(() => _files.removeWhere(files.contains));
     } else {
       _say(err);
     }
   }
+
+  void _addFile(String name, String mime, List<int> bytes) {
+    if (bytes.length > _maxFileBytes) return _say('$name is over 10 MB.');
+    if (_files.length >= 6) return _say('Up to 6 files per message.');
+    setState(() => _files.add(OutgoingFile(name, mime, bytes)));
+  }
+
+  Future<void> _pickImage(ImageSource src) async {
+    try {
+      final x = await ImagePicker().pickImage(source: src, maxWidth: 2400, maxHeight: 2400, imageQuality: 85);
+      if (x == null) return;
+      final name = x.name.isEmpty ? 'photo.jpg' : x.name;
+      final mime = x.mimeType ?? (name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+      _addFile(name, mime, await x.readAsBytes());
+    } catch (_) {
+      _say(src == ImageSource.camera ? 'Couldn\'t open the camera.' : 'Couldn\'t open your photos.');
+    }
+  }
+
+  Future<void> _pickFile() async {
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'txt', 'md', 'json', 'csv', 'log', 'yaml', 'yml'],
+      );
+      for (final f in picked) {
+        final b = await f.xFile.readAsBytes();
+        final ext = f.name.contains('.') ? f.name.split('.').last.toLowerCase() : '';
+        final mime = switch (ext) {
+          'pdf' => 'application/pdf',
+          'png' => 'image/png',
+          'jpg' || 'jpeg' => 'image/jpeg',
+          'webp' => 'image/webp',
+          'json' => 'application/json',
+          'csv' => 'text/csv',
+          'md' => 'text/markdown',
+          'yaml' || 'yml' => 'application/yaml',
+          _ => 'text/plain',
+        };
+        _addFile(f.name, mime, b);
+      }
+    } catch (_) {
+      _say('Couldn\'t open files.');
+    }
+  }
+
+  /// The + menu: photo, camera, PDF or file, and the emulator switch for jobs that need the shared emulator.
+  void _openAttach() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Palette.page,
+      builder: (ctx) => SafeArea(
+        child: StatefulBuilder(
+          builder: (ctx, setSheet) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.photo_library_outlined),
+                title: const Text('Photo or screenshot'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickImage(ImageSource.gallery);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.photo_camera_outlined),
+                title: const Text('Camera'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickImage(ImageSource.camera);
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.picture_as_pdf_outlined),
+                title: const Text('PDF or file'),
+                subtitle: const Text('PDF, image, text, JSON, CSV, Markdown'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _pickFile();
+                },
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.phone_android_rounded),
+                title: const Text('Needs the Android emulator'),
+                subtitle: const Text('Waits for the shared emulator so two jobs never use it at once'),
+                value: _emulator,
+                activeTrackColor: Palette.text,
+                onChanged: (v) {
+                  setState(() => _emulator = v);
+                  setSheet(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fileChips() => SizedBox(
+    height: 40,
+    child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      itemCount: _files.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 6),
+      itemBuilder: (_, i) {
+        final f = _files[i];
+        return InputChip(
+          avatar: Icon(f.isImage ? Icons.image_outlined : (f.mime == 'application/pdf' ? Icons.picture_as_pdf_outlined : Icons.description_outlined), size: 18),
+          label: Text(f.name, overflow: TextOverflow.ellipsis),
+          onDeleted: () => setState(() => _files.removeAt(i)),
+          deleteButtonTooltipMessage: 'Remove ${f.name}',
+        );
+      },
+    ),
+  );
 
   void _setPane(_Pane p) {
     setState(() => _pane = p);
@@ -241,7 +365,26 @@ class _SessionScreenState extends State<SessionScreen> {
             margin: const EdgeInsets.only(top: 10, left: 48),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             decoration: BoxDecoration(color: Palette.text, borderRadius: BorderRadius.circular(Radii.tile)),
-            child: SelectableText(it.text, style: AppText.body.copyWith(color: Palette.page)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (it.steered) Text('sent while working', style: AppText.caption.copyWith(color: Palette.page.withValues(alpha: 0.7))),
+                if (it.text.isNotEmpty) SelectableText(it.text, style: AppText.body.copyWith(color: Palette.page)),
+                for (final f in it.files)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.attach_file_rounded, size: 14, color: Palette.page.withValues(alpha: 0.8)),
+                        const SizedBox(width: 4),
+                        Flexible(child: Text(f, style: AppText.label.copyWith(color: Palette.page), overflow: TextOverflow.ellipsis)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
         );
       case ItemKind.assistant:
@@ -390,18 +533,23 @@ class _SessionScreenState extends State<SessionScreen> {
                 onTap: () async => _say(await s.cancel()),
               ),
             ),
+          if (_files.isNotEmpty) ...[_fileChips(), const SizedBox(height: 6)],
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Pressable(
-                onTap: () => setState(() => _emulator = !_emulator),
-                selected: _emulator,
-                semanticLabel: 'Needs emulator',
+                onTap: _openAttach,
+                semanticLabel: _emulator ? 'Attach files (emulator on)' : 'Attach files',
                 child: Container(
                   width: 44,
                   height: 48,
-                  decoration: BoxDecoration(color: _emulator ? Palette.text : Palette.surface, borderRadius: BorderRadius.circular(Radii.pill)),
-                  child: Icon(Icons.phone_android_rounded, size: 20, color: _emulator ? Palette.page : Palette.secondary),
+                  decoration: BoxDecoration(color: Palette.surface, borderRadius: BorderRadius.circular(Radii.pill)),
+                  child: Badge(
+                    isLabelVisible: _emulator,
+                    smallSize: 8,
+                    backgroundColor: Palette.text,
+                    child: const Icon(Icons.add_rounded, size: 22, color: Palette.text),
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -412,13 +560,13 @@ class _SessionScreenState extends State<SessionScreen> {
                   maxLines: 6,
                   textInputAction: TextInputAction.newline,
                   style: AppText.body.copyWith(fontSize: 16),
-                  decoration: const InputDecoration(hintText: 'Ask the agent…'),
+                  decoration: InputDecoration(hintText: job != null ? 'Steer the agent…' : 'Ask the agent…'),
                 ),
               ),
               const SizedBox(width: 8),
               Pressable(
                 onTap: s.sending ? null : _send,
-                semanticLabel: 'Send',
+                semanticLabel: job != null ? 'Send to the running agent' : 'Send',
                 child: Container(
                   width: 48,
                   height: 48,

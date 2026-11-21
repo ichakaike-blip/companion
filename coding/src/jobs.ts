@@ -16,9 +16,21 @@ export interface RunnerOptions {
   assertCwd: (cwd: string) => string;
   /** The verified owner login. Remembered grants only match for this owner; null means none match. */
   owner?: () => string | null;
+  /** Tool servers given to ACP agents for a turn (the "ask another agent" tool). */
+  mcpFor?: (s: SessionRow, jobId: string) => McpServer[];
 }
 
 export type Decision = 'approve' | 'always' | 'deny';
+type SteerFn = (text: string, images: Array<{ mime: string; abs: string }>) => Promise<boolean>;
+export type McpServer = { name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> };
+export interface AttachedFile {
+  name: string;
+  kind: string;
+  mime: string;
+  path: string;
+  abs: string;
+  textPath?: string;
+}
 
 type Waiter = {
   resolve: (ok: boolean) => void;
@@ -55,7 +67,11 @@ export function grantView(g: GrantRow) {
  * directory, so two agents never write the same checkout at the same time (use a worktree session for that).
  */
 export class JobRunner {
-  private running = new Map<string, { ctrl: AbortController; proc?: ChildProcess; sessionId: string }>();
+  private running = new Map<string, { ctrl: AbortController; proc?: ChildProcess; sessionId: string; steer?: SteerFn | null }>();
+  /** Jobs started by another agent's "ask another agent" call; they may share the waiting parent's checkout. */
+  private delegated = new Set<string>();
+  /** Jobs that replace an interrupted turn (steering on agents without turn/steer); they start before older queued ones. */
+  private first = new Set<string>();
   private waiters = new Map<string, Waiter>();
   private emulatorHolder: string | null = null;
   private pumping = false;
@@ -86,14 +102,47 @@ export class JobRunner {
     this.pump();
   }
 
-  enqueue(session: SessionRow, prompt: string, needsEmulator: boolean): JobRow {
+  /**
+   * Queues a turn. `prompt` is what the agent gets; `shown` (default: prompt) is what the transcript shows, and
+   * `files` are the attachments (saved in the checkout) listed under the message.
+   */
+  enqueue(session: SessionRow, prompt: string, needsEmulator: boolean, opts: { shown?: string; files?: AttachedFile[]; delegated?: boolean; first?: boolean } = {}): JobRow {
     const job = this.store.createJob(session.id, prompt, needsEmulator);
-    this.store.addEvent(session.id, job.id, 'user', { text: prompt });
+    if (opts.files?.length) this.store.setJobFiles(job.id, opts.files);
+    if (opts.delegated) this.delegated.add(job.id);
+    if (opts.first) this.first.add(job.id);
+    this.store.addEvent(session.id, job.id, 'user', { text: opts.shown ?? prompt, ...(opts.files?.length ? { attachments: opts.files.map((f) => ({ name: f.name, kind: f.kind, path: f.path })) } : {}) });
     this.store.addEvent(session.id, job.id, 'status', { status: 'queued', jobId: job.id });
     this.pump();
     return this.store.getJob(job.id)!;
   }
 
+  /** The running job of a session, if any. */
+  runningJob(sessionId: string): JobRow | undefined {
+    for (const [id, r] of this.running) if (r.sessionId === sessionId) return this.store.getJob(id);
+    return undefined;
+  }
+  /**
+   * A message sent while the agent is working. Codex adds it to the running turn (turn/steer). Kiro and
+   * Antigravity have no way to add to a running turn over ACP, so the current turn is stopped and the message
+   * runs next in the same conversation (the agent resumes its own history). Returns null when nothing is running,
+   * so the caller queues it normally.
+   */
+  async steer(session: SessionRow, prompt: string, shown: string, files: AttachedFile[]): Promise<{ how: 'added' | 'interrupted'; job: JobRow } | null> {
+    const cur = this.runningJob(session.id);
+    if (!cur) return null;
+    const r = this.running.get(cur.id);
+    const images = files.filter((f) => f.kind === 'image').map((f) => ({ mime: f.mime, abs: f.abs }));
+    if (r?.steer && (await r.steer(prompt, images))) {
+      this.store.addEvent(session.id, cur.id, 'user', { text: shown, steer: 'added', ...(files.length ? { attachments: files.map((f) => ({ name: f.name, kind: f.kind, path: f.path })) } : {}) });
+      return { how: 'added', job: cur };
+    }
+    const note = '[The owner interrupted your previous turn to steer you. Continue from where you were, taking this into account.]\n\n';
+    const job = this.enqueue(session, note + prompt, Boolean(cur.needs_emulator), { shown, files, first: true });
+    this.store.addEvent(session.id, cur.id, 'status', { status: 'cancelling', jobId: cur.id, reason: 'steered' });
+    this.cancel(cur.id);
+    return { how: 'interrupted', job };
+  }
   cancel(jobId: string): boolean {
     const j = this.store.getJob(jobId);
     if (!j) return false;
@@ -316,7 +365,8 @@ export class JobRunner {
 
   private canStart(j: JobRow, s: SessionRow, startedSessions: Set<string>, editCwds: Set<string>) {
     if (startedSessions.has(s.id)) return false;
-    if (writesWithoutAsking(s.mode) && editCwds.has(s.cwd)) return false;
+    // A delegated job's parent is blocked waiting for it, so they never write at the same time.
+    if (writesWithoutAsking(s.mode) && editCwds.has(s.cwd) && !this.delegated.has(j.id)) return false;
     if (j.needs_emulator && this.emulatorHolder) return false;
     return true;
   }
@@ -332,7 +382,9 @@ export class JobRunner {
         const s = this.store.getSession(r.sessionId);
         if (s && writesWithoutAsking(s.mode)) editCwds.add(s.cwd);
       }
-      for (const j of this.store.jobsByStatus('queued')) {
+      const queued = this.store.jobsByStatus('queued');
+      queued.sort((a, b) => Number(this.first.has(b.id)) - Number(this.first.has(a.id)));
+      for (const j of queued) {
         if (this.running.size >= this.opts.maxJobs) break;
         const s = this.store.getSession(j.session_id);
         if (!s) continue;
@@ -342,8 +394,10 @@ export class JobRunner {
         const ctrl = new AbortController();
         this.running.set(j.id, { ctrl, sessionId: s.id });
         this.store.setJob(j.id, { status: 'running', started_at: new Date().toISOString() });
+        this.first.delete(j.id);
         void this.runJob(j, s, ctrl).finally(() => {
           this.running.delete(j.id);
+          this.delegated.delete(j.id);
           this.pump();
         });
       }
@@ -393,6 +447,15 @@ export class JobRunner {
         model: s.model,
         mode: s.mode,
         prompt: j.prompt,
+        images: this.store
+          .jobFiles<AttachedFile>(j.id)
+          .filter((f) => f.kind === 'image')
+          .map((f) => ({ mime: f.mime, abs: f.abs })),
+        mcpServers: this.opts.mcpFor?.(s, j.id) ?? [],
+        setSteer: (fn) => {
+          const r = this.running.get(j.id);
+          if (r) r.steer = fn;
+        },
         agentSessionId: s.agent_session_id,
         agentPath: this.opts.agentPath,
         signal: ctrl.signal,

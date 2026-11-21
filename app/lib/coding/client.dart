@@ -124,7 +124,7 @@ class CodingClient {
 
   /// One request; if the session expired (401/403), bootstraps once and retries. A 401/403 means the server
   /// refused before acting, so the retry can't double-submit a prompt.
-  Future<dynamic> _call(String method, String path, {Object? body, Map<String, String>? query}) async {
+  Future<dynamic> _call(String method, String path, {Object? body, Map<String, String>? query, Duration? timeout}) async {
     Future<http.Response> send() {
       final mutating = method != 'GET';
       final h = _headers(json: body != null, mutating: mutating);
@@ -132,7 +132,7 @@ class CodingClient {
       return _guard(switch (method) {
         'GET' => _http.get(u, headers: h),
         _ => _http.post(u, headers: h, body: jsonEncode(body ?? const {})),
-      }, method == 'GET' ? const Duration(seconds: 20) : const Duration(seconds: 30));
+      }, timeout ?? (method == 'GET' ? const Duration(seconds: 20) : const Duration(seconds: 30)));
     }
 
     if (!hasSession) await bootstrap();
@@ -173,14 +173,32 @@ class CodingClient {
 
   Future<SessionDetail> session(String id) async => SessionDetail.fromJson(_map(await _call('GET', '/api/sessions/${Uri.encodeComponent(id)}')));
 
-  Future<Job> sendMessage(String sessionId, String prompt, {bool needsEmulator = false}) async {
+  Future<Job> sendMessage(String sessionId, String prompt, {bool needsEmulator = false}) async =>
+      (await postMessage(sessionId, prompt, needsEmulator: needsEmulator)).job;
+
+  /// Sends a prompt with optional files. With `steer`, a message sent while the agent works goes into the
+  /// running turn (Codex) or replaces it (Kiro, Antigravity) instead of queueing; `steered` says which.
+  Future<SentMessage> postMessage(String sessionId, String prompt, {bool needsEmulator = false, List<OutgoingFile> files = const [], bool steer = false}) async {
     final r = await _call(
       'POST',
       '/api/sessions/${Uri.encodeComponent(sessionId)}/messages',
-      body: {'prompt': prompt, if (needsEmulator) 'needsEmulator': true},
+      body: {
+        'prompt': prompt,
+        if (needsEmulator) 'needsEmulator': true,
+        if (steer) 'steer': true,
+        if (files.isNotEmpty) 'attachments': [for (final f in files) f.toJson()],
+      },
+      // Photos and PDFs can take a while over a phone connection.
+      timeout: files.isEmpty ? null : const Duration(minutes: 3),
     );
-    return Job.fromJson(_map(_map(r)['job']));
+    final m = _map(r);
+    return SentMessage(Job.fromJson(_map(m['job'])), m['steered'] is String ? m['steered'] as String : null);
   }
+
+  /// Plan usage for Kiro, Antigravity and Codex, read on the VM from each CLI's account commands.
+  Future<List<AgentUsage>> usage({bool fresh = false}) async => [
+    for (final u in _items(await _call('GET', fresh ? '/api/usage?fresh=1' : '/api/usage', timeout: const Duration(seconds: 60)), 'usage')) AgentUsage.fromJson(u),
+  ];
 
   Future<void> cancelJob(String jobId) => _call('POST', '/api/jobs/${Uri.encodeComponent(jobId)}/cancel', body: const {});
 

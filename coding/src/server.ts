@@ -12,6 +12,9 @@ import type { Results } from './results.js';
 import { ModelCatalog, MODEL_ID } from './agents/models.js';
 import { SessionStore, csrfMatches, parseCookies, type Identify, type Identity } from './auth.js';
 import { clip, redact } from './sanitize.js';
+import type { Delegations } from './delegate.js';
+import type { UsageReader } from './usage.js';
+import { parseAttachments, saveAttachments, describeAttachments, MESSAGE_BODY_LIMIT } from './uploads.js';
 
 export type Listener = 'loopback' | 'tailnet';
 
@@ -28,6 +31,9 @@ export interface Deps {
   publicDir: string;
   /** host:port values accepted on the tailnet listener (e.g. 100.x.y.z:4518, name.ts.net:4518). */
   tailnetHosts: string[];
+  /** "Ask another agent" tool backend (loopback only, per-job token). */
+  delegations?: Delegations;
+  usage?: UsageReader;
 }
 
 const AGENTS: Array<{ id: AgentId; name: string; permissions: string }> = [
@@ -173,6 +179,8 @@ export function createApp(d: Deps) {
 
     if (path === '/health') return send(res, 200, { ok: true });
 
+    // Loopback tool-server calls have their own checks (loopback socket, no Serve headers, running job token).
+    if (path.startsWith('/internal/')) return internal(req, res, method, path, url, listener);
     const host = hostOk(req, listener);
     if (!host) return send(res, 421, { error: 'unknown host' });
 
@@ -226,6 +234,25 @@ export function createApp(d: Deps) {
     return route(req, res, method, path, url, ident);
   }
 
+  /**
+   * Calls from the "ask another agent" tool server. Loopback listener only, never through Serve (which adds the
+   * Tailscale identity headers), and only with the token of a job that is running right now.
+   */
+  async function internal(req: IncomingMessage, res: ServerResponse, method: string, path: string, url: URL, listener: Listener) {
+    try {
+      const remote = req.socket.remoteAddress ?? '';
+      if (listener !== 'loopback' || !/^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(remote) || req.headers['tailscale-user-login'] || req.headers['x-forwarded-for'] || !d.delegations)
+        return send(res, 403, { error: 'internal endpoint' });
+      const job = d.delegations.verify(req.headers['x-delegate-job'], req.headers['x-delegate-token']);
+      if (method === 'POST' && path === '/internal/delegate') return send(res, 200, await d.delegations.start(job.id, await readJson(req)));
+      const m = /^\/internal\/delegate\/([0-9a-f-]{36})$/.exec(path);
+      if (method === 'GET' && m) return send(res, 200, await d.delegations.status(m[1]!, url.searchParams.get('wait'), job.id));
+      return send(res, 404, { error: 'not found' });
+    } catch (e) {
+      const st = e instanceof HttpError ? e.status : 500;
+      return send(res, st, { error: e instanceof HttpError ? e.message : 'internal error' });
+    }
+  }
   async function route(req: IncomingMessage, res: ServerResponse, method: string, path: string, url: URL, ident: Identity) {
     const seg = path.split('/').slice(2); // ['sessions', id, ...]
     const R = `${method} /${seg.map((s, i) => (i === 1 && seg.length > 1 ? ':id' : s)).join('/')}`;
@@ -277,13 +304,27 @@ export function createApp(d: Deps) {
       }
       case 'POST /sessions/:id/messages': {
         const s = getSessionOr404(seg[1]!);
-        const b = await readJson(req);
-        if (typeof b.prompt !== 'string' || !b.prompt.trim()) throw new HttpError(400, 'prompt is required');
-        if (b.prompt.length > 20_000) throw new HttpError(413, 'prompt too long (20000 characters max)');
-        projects.assertCwd(s.cwd);
-        const job = runner.enqueue(s, b.prompt, b.needsEmulator === true);
+        const b = await readJson(req, MESSAGE_BODY_LIMIT);
+        const text = typeof b.prompt === 'string' ? b.prompt : '';
+        const files = parseAttachments(b.attachments);
+        if (!text.trim() && !files.length) throw new HttpError(400, 'prompt is required');
+        if (text.length > 20_000) throw new HttpError(413, 'prompt too long (20000 characters max)');
+        const cwd = projects.assertCwd(s.cwd);
+        const saved = await saveAttachments(cwd, files);
+        const shown = text.trim() || `(sent ${saved.length === 1 ? 'a file' : `${saved.length} files`})`;
+        const prompt = (text.trim() || 'Have a look at the attached file' + (saved.length === 1 ? '.' : 's.')) + describeAttachments(saved);
+        const attached = saved.map((f) => ({ name: f.name, kind: f.kind, mime: f.mime, path: f.path, abs: f.abs, textPath: f.textPath }));
+        // Sent while the agent works: steer the running turn instead of queueing behind it.
+        if (b.steer === true) {
+          const r = await runner.steer(s, prompt, shown, attached);
+          if (r) return send(res, 202, { job: jobView(r.job), steered: r.how });
+        }
+        const job = runner.enqueue(s, prompt, b.needsEmulator === true, { shown, files: attached });
         return send(res, 202, { job: jobView(job) });
       }
+      case 'GET /usage':
+        if (!d.usage) throw new HttpError(503, 'usage is not available');
+        return send(res, 200, { usage: await d.usage.get(url.searchParams.get('fresh') === '1') });
       case 'POST /sessions/:id/mode': {
         // "Ask", "Allow edits" or "Approve for me"; applies from the next action, also mid-turn.
         const s = getSessionOr404(seg[1]!);

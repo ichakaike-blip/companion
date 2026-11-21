@@ -64,6 +64,29 @@ class FakeCodingServer {
   final grants = <Map<String, dynamic>>[];
   /// `prefs.mode` in bootstrap (the mode last picked on the server).
   String? lastMode;
+  /// Answer for `steered` when a message is sent with steer: true.
+  String? steerAnswer;
+  List<Map<String, dynamic>> usage = [
+    {
+      'agent': 'kiro',
+      'ok': true,
+      'plan': 'KIRO POWER',
+      'meters': [
+        {'label': 'Credits this month', 'usedPercent': 37.7, 'detail': '3,774.4 of 10,000 credits', 'resetsAt': '2026-12-01T00:00:00Z'},
+      ],
+      'note': 'Overages: disabled',
+    },
+    {
+      'agent': 'codex',
+      'ok': true,
+      'plan': 'plus',
+      'meters': [
+        {'label': 'Weekly window (7-day)', 'usedPercent': 100, 'resetsAt': '2026-11-24T10:00:00Z'},
+      ],
+      'note': "You're out of Codex messages",
+    },
+    {'agent': 'antigravity', 'ok': false, 'meters': [], 'error': 'agy not signed in'},
+  ];
 
   /// When set, approval decisions wait for this before answering (to test double taps).
   Completer<void>? holdDecisions;
@@ -142,6 +165,7 @@ class FakeCodingServer {
 
     if (path == '/api/sessions' && req.method == 'GET') return _json({'sessions': sessions});
     if (path == '/api/projects') return _json({'projects': projects});
+    if (path == '/api/usage') return _json({'usage': usage});
     if (path == '/api/agents') return _json({'agents': agents});
     if (path == '/api/results') {
       return _json({
@@ -191,7 +215,12 @@ class FakeCodingServer {
         case '/grants':
           return _json({'grants': grants, 'audit': []});
         case '/messages':
-          final j = {'id': 'j${jobs.length + 1}', 'session_id': id, 'prompt': (jsonDecode(body) as Map)['prompt'], 'status': 'queued'};
+          final b = jsonDecode(body) as Map;
+          if (b['steer'] == true && steerAnswer != null) {
+            final running = jobs.lastWhere((x) => x['status'] == 'running', orElse: () => jobs.last);
+            return _json({'job': running, 'steered': steerAnswer});
+          }
+          final j = {'id': 'j${jobs.length + 1}', 'session_id': id, 'prompt': b['prompt'], 'status': 'queued'};
           jobs.add(j);
           return _json({'job': j});
         case '/approvals':

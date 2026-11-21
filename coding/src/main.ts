@@ -12,6 +12,8 @@ import { CodexAdapter } from './agents/codex.js';
 import { tailscaleIdentify, ownerLogin, isTailnetAddr } from './auth.js';
 import { createApp, listen } from './server.js';
 import type { Server } from 'node:http';
+import { Delegations, delegateScript } from './delegate.js';
+import { UsageReader } from './usage.js';
 
 const cfg = loadConfig();
 process.env.PATH = cfg.agentPath; // git, tailscale, flock and the agent CLIs resolve from here
@@ -26,7 +28,19 @@ const adapters = {
 const assertCwd = (cwd: string) => projects.assertCwd(cwd);
 // Remembered grants match only the verified node owner; until the lookup finishes, none match (they ask).
 let ownerKnown: string | null = null;
-const runner = new JobRunner(store, adapters, { maxJobs: cfg.maxJobs, agentPath: cfg.agentPath, emulatorLock: cfg.emulatorLock, assertCwd, owner: () => ownerKnown });
+// "Ask another agent" tool: a stdio MCP server per Kiro/Antigravity turn that calls back over loopback.
+const distDir = dirname(fileURLToPath(import.meta.url));
+let delegations: Delegations | null = null;
+const runner = new JobRunner(store, adapters, {
+  maxJobs: cfg.maxJobs,
+  agentPath: cfg.agentPath,
+  emulatorLock: cfg.emulatorLock,
+  assertCwd,
+  owner: () => ownerKnown,
+  mcpFor: (s, jobId) => delegations?.mcpFor(s, jobId) ?? [],
+});
+delegations = new Delegations(store, () => runner, catalog, { baseUrl: `http://127.0.0.1:${cfg.port}`, nodePath: process.execPath, scriptPath: delegateScript(distDir) });
+const usage = new UsageReader({ agentPath: cfg.agentPath, scratchDir: cfg.stateDir });
 const terminal = new Terminal(store, runner, cfg.stateDir, cfg.agentPath, assertCwd);
 const results = new Results(store, cfg.reportsDir, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
 
@@ -43,7 +57,7 @@ if (cfg.tailnetListen) {
 }
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: tailscaleIdentify, owner: () => getOwner().then((o) => (ownerKnown = o)), publicDir, tailnetHosts });
+const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: tailscaleIdentify, owner: () => getOwner().then((o) => (ownerKnown = o)), publicDir, tailnetHosts, delegations, usage });
 
 runner.reconcile();
 const servers: Server[] = [await listen(app, 'loopback', cfg.host, cfg.port)];

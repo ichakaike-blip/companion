@@ -16,6 +16,7 @@ import { CodexAdapter } from '../src/agents/codex.js';
 import { createApp, listen } from '../src/server.js';
 import type { Identify } from '../src/auth.js';
 import type { ModelCatalog } from '../src/agents/models.js';
+import { Delegations } from '../src/delegate.js';
 
 export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
 export const OWNER = 'owner@example.com';
@@ -93,20 +94,39 @@ export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: 
     codex: new CodexAdapter(node, [join(FIXTURES, 'fake-codex.mjs')]),
   };
   const assertCwd = (c: string) => projects.assertCwd(c);
-  const runner = new JobRunner(store, adapters, { maxJobs: cfg.maxJobs, agentPath: cfg.agentPath, emulatorLock: cfg.emulatorLock, assertCwd, approvalTimeoutMs: opts.approvalTimeoutMs, owner: () => OWNER });
+  let delegations: Delegations | null = null;
+  const runner = new JobRunner(store, adapters, {
+    maxJobs: cfg.maxJobs,
+    agentPath: cfg.agentPath,
+    emulatorLock: cfg.emulatorLock,
+    assertCwd,
+    approvalTimeoutMs: opts.approvalTimeoutMs,
+    owner: () => OWNER,
+    mcpFor: (s, j) => delegations?.mcpFor(s, j) ?? [],
+  });
   const terminal = new Terminal(store, runner, stateDir, cfg.agentPath, assertCwd);
   const results = new Results(store, reports, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
   const models = { kiro: ['claude-opus-5.5', 'claude-haiku-5.5', 'bad-model'], codex: ['gpt-fake'], antigravity: ['gemini-3.8-flash-low'] } as const;
   const catalog = {
     get: async (a: keyof typeof models) => ({ available: true, models: models[a].map((id) => ({ id, name: id })), defaultModel: models[a][0], fetchedAt: Date.now() }),
   } as unknown as ModelCatalog;
+  // The real tool server (TypeScript source run with node's type stripping) calling back to this test server.
+  const baseUrl = { v: '' };
+  delegations = new Delegations(store, () => runner, catalog, {
+    get baseUrl() {
+      return baseUrl.v;
+    },
+    nodePath: process.execPath,
+    scriptPath: join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'mcp-delegate.ts'),
+  } as { baseUrl: string; nodePath: string; scriptPath: string });
   const publicDir = join(root, 'public');
   mkdirSync(publicDir, { recursive: true });
   writeFileSync(join(publicDir, 'index.html'), '<!doctype html><title>Companion Coding</title>');
-  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [] });
+  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [], delegations });
   runner.reconcile();
   const server = await listen(app, 'loopback', '127.0.0.1', 0);
   const port = (server.address() as { port: number }).port;
+  baseUrl.v = `http://127.0.0.1:${port}`;
 
   const h: Harness = {
     root,
