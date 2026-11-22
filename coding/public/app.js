@@ -108,6 +108,7 @@
     panelChat: $('panel-chat'),
     chatScroll: $('chat-scroll'),
     chatTimeline: $('chat-timeline'),
+    btnScrollBottom: $('btn-scroll-bottom'),
     composerWrap: $('composer-wrap'),
     composerMetaRow: $('composer-meta-row'),
     btnComposerOptions: $('btn-composer-options'),
@@ -1891,6 +1892,7 @@
         );
       }
     }
+    updateScrollBottomVisibility();
   }
 
   function renderApprovalsPanel() {
@@ -2391,12 +2393,21 @@
     return sc.scrollHeight - sc.scrollTop - sc.clientHeight < 90;
   }
 
+  function updateScrollBottomVisibility() {
+    if (!dom.btnScrollBottom) return;
+    const sc = dom.chatScroll;
+    const canScroll = sc.scrollHeight - sc.clientHeight > 40;
+    const awayFromBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 140;
+    dom.btnScrollBottom.hidden = !canScroll || !awayFromBottom;
+  }
+
   function scrollChatToBottom(instant) {
     window.requestAnimationFrame(() => {
       dom.chatScroll.scrollTo({
         top: dom.chatScroll.scrollHeight,
         behavior: instant ? 'auto' : 'smooth',
       });
+      updateScrollBottomVisibility();
     });
   }
 
@@ -2439,6 +2450,13 @@
     dom.btnBannerDismiss.addEventListener('click', hideBanner);
 
     dom.btnJumpApprovals.addEventListener('click', () => setActiveTab('approvals'));
+
+    if (dom.btnScrollBottom) {
+      dom.btnScrollBottom.addEventListener('click', () => scrollChatToBottom(false));
+    }
+    if (dom.chatScroll) {
+      dom.chatScroll.addEventListener('scroll', updateScrollBottomVisibility, { passive: true });
+    }
 
     dom.tabButtons.forEach((btn) => {
       btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));

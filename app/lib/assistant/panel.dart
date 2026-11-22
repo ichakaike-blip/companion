@@ -21,12 +21,14 @@ class _AssistantPanelState extends State<AssistantPanel> {
   final _ctrl = AssistantController.instance;
   final _text = TextEditingController();
   final _scroll = ScrollController();
+  bool _showScrollBottom = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl.addListener(_changed);
     _ctrl.restore();
+    _scroll.addListener(_onScroll);
     // Mic turns into a send arrow as soon as there's text.
     _text.addListener(() {
       final has = _text.text.trim().isNotEmpty;
@@ -107,9 +109,29 @@ class _AssistantPanelState extends State<AssistantPanel> {
   @override
   void dispose() {
     _ctrl.removeListener(_changed);
+    _scroll.removeListener(_onScroll);
     _text.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final show = _scroll.position.maxScrollExtent > 40 && _scroll.position.extentAfter > 140;
+    if (show != _showScrollBottom) {
+      setState(() => _showScrollBottom = show);
+    }
+  }
+
+  void _scrollToBottom() {
+    HapticFeedback.lightImpact();
+    if (_scroll.hasClients) {
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Motion.easeOut,
+      );
+    }
   }
 
   void _changed() {
@@ -117,6 +139,7 @@ class _AssistantPanelState extends State<AssistantPanel> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scroll.hasClients) {
         _scroll.animateTo(_scroll.position.maxScrollExtent, duration: const Duration(milliseconds: 200), curve: Motion.easeOut);
+        _onScroll();
       }
     });
   }
@@ -183,7 +206,29 @@ class _AssistantPanelState extends State<AssistantPanel> {
                       decoration: BoxDecoration(color: Palette.surfacePressed, borderRadius: BorderRadius.circular(2)),
                     ),
                     _header(),
-                    Expanded(child: _showHistory ? _historyList() : _conversation()),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(child: _showHistory ? _historyList() : _conversation()),
+                          if (!_showHistory && _showScrollBottom)
+                            Positioned(
+                              right: Space.page,
+                              bottom: 12,
+                              child: Material(
+                                color: Colors.transparent,
+                                elevation: 3,
+                                shape: const CircleBorder(),
+                                shadowColor: Colors.black.withValues(alpha: 0.16),
+                                child: RoundIconButton(
+                                  icon: Icons.arrow_downward_rounded,
+                                  label: 'Jump to latest message',
+                                  onTap: _scrollToBottom,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                     if (_ctrl.error != null)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(Space.page, 0, Space.page, 8),

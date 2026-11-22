@@ -236,4 +236,64 @@ void main() {
     expect(pillHeight, lessThan(44));
     await teardown(t, c);
   });
+
+  testWidgets('session chat shows jump to down floating button when scrolled up and jumps to bottom', (t) async {
+    t.view.physicalSize = const Size(390 * 3, 800 * 3);
+    t.view.devicePixelRatio = 3;
+    addTearDown(t.view.reset);
+    final s = FakeCodingServer();
+    // Populate events with enough assistant messages to make the ListView scrollable
+    for (var i = 1; i <= 30; i++) {
+      s.events.add({
+        'seq': i,
+        'session_id': 's1',
+        'type': i.isOdd ? 'user' : 'assistant',
+        'data': {
+          'text': 'Message $i with long enough content to take plenty of vertical space on the mobile screen.',
+        },
+        'ts': 't',
+      });
+    }
+
+    final c = controllerFor(s);
+    await c.start();
+    final st = c.openSession('s1');
+    await t.pumpWidget(
+      MaterialApp(
+        home: SessionScreen(state: st, controller: c),
+      ),
+    );
+    await settle(t);
+    expect(st.items.length, 30);
+
+    // Initial followTail puts it at the bottom, so jump button should not be visible initially
+    expect(find.bySemanticsLabel('Jump to latest message'), findsNothing);
+
+    // Find the chat Scrollable and scroll up to 0
+    final chatList = find.byType(ListView).first;
+    final scrollState = t.state<ScrollableState>(find.descendant(of: chatList, matching: find.byType(Scrollable)).first);
+    // Initially scroll to bottom
+    scrollState.position.jumpTo(scrollState.position.maxScrollExtent);
+    await t.pump();
+    await settle(t);
+
+    expect(find.bySemanticsLabel('Jump to latest message'), findsNothing);
+
+    // Scroll up towards top
+    scrollState.position.jumpTo(0);
+    await t.pump();
+    await settle(t);
+
+    // Jump button appears
+    final jumpBtn = find.bySemanticsLabel('Jump to latest message');
+    expect(jumpBtn, findsOneWidget);
+
+    // Tap jump to bottom button
+    await t.tap(jumpBtn);
+    await settle(t);
+
+    // After jumping to bottom, jump button disappears
+    expect(find.bySemanticsLabel('Jump to latest message'), findsNothing);
+    await teardown(t, c);
+  });
 }

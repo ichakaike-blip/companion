@@ -28,6 +28,7 @@ class _SessionScreenState extends State<SessionScreen> {
   final _prompt = TextEditingController();
   final _command = TextEditingController();
   final _scroll = ScrollController();
+  bool _showScrollBottom = false;
   bool _emulator = false;
   final _files = <OutgoingFile>[];
   static const _maxFileBytes = 10 * 1024 * 1024;
@@ -38,15 +39,36 @@ class _SessionScreenState extends State<SessionScreen> {
   void initState() {
     super.initState();
     s.addListener(_followTail);
+    _scroll.addListener(_onScroll);
   }
 
   @override
   void dispose() {
     s.removeListener(_followTail);
+    _scroll.removeListener(_onScroll);
     _prompt.dispose();
     _command.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final show = _scroll.position.maxScrollExtent > 40 && _scroll.position.extentAfter > 140;
+    if (show != _showScrollBottom) {
+      setState(() => _showScrollBottom = show);
+    }
+  }
+
+  void _scrollToBottom() {
+    HapticFeedback.lightImpact();
+    if (_scroll.hasClients) {
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Motion.easeOut,
+      );
+    }
   }
 
   /// Keeps the newest text in view while it streams, unless the user scrolled up to read.
@@ -56,9 +78,15 @@ class _SessionScreenState extends State<SessionScreen> {
     final atBottom = !_scroll.hasClients || _scroll.position.extentAfter < 160;
     _itemCount = s.items.length;
     _textLength = len;
-    if (!atBottom) return;
+    if (!atBottom) {
+      _onScroll();
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      if (_scroll.hasClients) {
+        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        _onScroll();
+      }
     });
   }
 
@@ -274,7 +302,27 @@ class _SessionScreenState extends State<SessionScreen> {
               ),
               Expanded(
                 child: switch (_pane) {
-                  _Pane.chat => _chat(),
+                  _Pane.chat => Stack(
+                      children: [
+                        Positioned.fill(child: _chat()),
+                        if (_showScrollBottom)
+                          Positioned(
+                            right: Space.page,
+                            bottom: 12,
+                            child: Material(
+                              color: Colors.transparent,
+                              elevation: 3,
+                              shape: const CircleBorder(),
+                              shadowColor: Colors.black.withValues(alpha: 0.16),
+                              child: RoundIconButton(
+                                icon: Icons.arrow_downward_rounded,
+                                label: 'Jump to latest message',
+                                onTap: _scrollToBottom,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   _Pane.changes => _changes(),
                   _Pane.terminal => _terminal(),
                 },
