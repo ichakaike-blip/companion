@@ -88,8 +88,8 @@ export class Terminal {
         risk: isHighRisk(command) ? 'high' : 'medium',
         // Exact-command session grant: the same text in this session's folder runs without asking again.
         scope: terminalScope(cwd, command),
-        // You typed it yourself; in "Approve for me" only high-risk commands still ask.
-        preApprovedBy: this.store.getSession(s.id)?.mode === 'auto' && !isHighRisk(command) ? 'mode:auto' : undefined,
+        // You typed it yourself; "Approve for me" is full trust, so every command runs without asking.
+        preApprovedBy: this.store.getSession(s.id)?.mode === 'auto' ? 'mode:auto' : undefined,
       },
       ctrl.signal,
     );

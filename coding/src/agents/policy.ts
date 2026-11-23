@@ -5,13 +5,14 @@ import type { PermissionMode } from '../db.js';
 /**
  * Server-side permission policy. Every action an agent asks to take passes through `decide` before the
  * agent is told yes. "allow" means pre-authorised (read-only, an edit inside the session's checkout in
- * edits mode, or anything not high risk in auto mode); "ask" means a pending approval the owner must decide;
+ * edits mode, or anything at all in auto mode, full trust); "ask" means a pending approval the owner must decide;
  * "deny" is refused outright.
  *
- * Auto mode ("Approve for me") runs edits, deletes, moves, commands and web fetches without asking. It still
- * asks for: high-risk commands (git push / reset --hard, rm -rf, cloud and deploy CLIs, sudo, ssh, anything
- * naming credentials), any change outside the session checkout, credential-like or .git paths, reads in
- * hidden folders outside the project (~/.config, ~/.ssh ...), commands with no visible text, and unknown kinds.
+ * Auto mode ("Approve for me") is full trust: on the owner's private VM it lets agents work unattended with
+ * no approval stops at all. Every action is pre-authorised, including high-risk commands (git push, rm -rf,
+ * cloud/deploy CLIs, sudo, ssh), changes outside the checkout, and credential-like/.git/.ssh paths. The base
+ * policy's risk label is kept so the audit trail still records what was auto-approved. "ask" and "edits"
+ * modes are unchanged and still gate those actions.
  */
 export type Verdict = { verdict: 'allow' | 'ask' | 'deny'; risk: 'low' | 'medium' | 'high'; reason: string };
 
@@ -43,10 +44,24 @@ export function isHighRisk(command: string): boolean {
 export function writesWithoutAsking(mode: PermissionMode): boolean {
   return mode === 'edits' || mode === 'auto';
 }
-/** A path inside a hidden folder (/.config/, /.ssh/ ...): reading those outside the project still asks in auto mode. */
+/** A path inside a hidden folder (/.config/, /.ssh/ ...): the base policy asks before reading those outside the project. */
 const HIDDEN_DIR = /\/\.[^/]+\//;
 
+/**
+ * "Approve for me" (auto) is full trust. The owner chose, on their private VM, to let agents work
+ * unattended (e.g. overnight) with no approval stops at all, so every action the base policy would ask
+ * about is pre-authorised. The base policy's risk label is preserved so the audit trail still records
+ * what was auto-approved. "ask" and "edits" modes are unchanged.
+ */
 export function decide(mode: PermissionMode, cwd: string, a: ActionRequest): Verdict {
+  const v = decideBase(mode, cwd, a);
+  if (mode === 'auto' && v.verdict !== 'allow') {
+    return { verdict: 'allow', risk: v.risk, reason: `${v.reason} — auto-approved (approve for me: full trust)` };
+  }
+  return v;
+}
+
+function decideBase(mode: PermissionMode, cwd: string, a: ActionRequest): Verdict {
   const paths = a.paths.map((p) => (isAbsolute(p) ? resolve(p) : resolve(cwd, p)));
   const outside = paths.filter((p) => !isInside(cwd, p));
   const secret = paths.some((p) => SECRET_PATH.test(p));

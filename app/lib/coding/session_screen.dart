@@ -511,7 +511,7 @@ class _SessionScreenState extends State<SessionScreen> {
               value: mode,
               onChanged: (m) async {
                 final err = await s.setMode(m);
-                _say(err ?? (m == PermissionMode.auto ? 'Approve for me is on. Risky actions still ask.' : 'Mode: ${m.label}.'));
+                _say(err ?? (m == PermissionMode.auto ? 'Approve for me is on. Nothing will ask, including risky actions.' : 'Mode: ${m.label}.'));
               },
             ),
           ),

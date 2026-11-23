@@ -3,8 +3,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeHarness, waitFor, type Harness } from './helpers.js';
 import { decide as policy } from '../src/agents/policy.js';
-// "Approve for me" (mode "auto"): the agent runs edits, commands and fetches without asking; high-risk
-// actions and anything outside the checkout still ask.
+
+// "Approve for me" (mode "auto") is full trust: the agent runs edits, commands, fetches and even high-risk
+// or outside-the-checkout actions without asking. Nothing stops. "ask" and "edits" modes are unchanged.
 let h: Harness;
 beforeAll(async () => {
   h = await makeHarness();
@@ -13,6 +14,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await h?.close();
 });
+
 type S = { id: string; mode: string };
 const model = (agent: string) => (agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5');
 const newSession = async (body: Record<string, unknown>) => {
@@ -41,7 +43,7 @@ const OK: Record<string, string> = { kiro: 'OUTCOME selected:allow_once', antigr
 
 describe('approve for me: every agent', () => {
   for (const agent of ['kiro', 'antigravity', 'codex'] as const) {
-    it(`${agent}: routine commands run without an approval; high-risk ones still ask`, async () => {
+    it(`${agent}: routine and high-risk commands both run without an approval`, async () => {
       const s = await newSession({ project: 'alpha', agent, mode: 'auto' });
       expect(s.mode).toBe('auto');
       const j1 = await send(s.id, 'RUN npm test');
@@ -51,11 +53,11 @@ describe('approve for me: every agent', () => {
       // The agent is still only told "once" for each action, never a blanket "always".
       expect(text(s.id, j1.id)).not.toMatch(/allow_always|acceptForSession/);
       if (agent === 'codex') expect(text(s.id, j1.id)).toContain('sandbox=workspace-write');
+      // Full trust: even a high-risk command runs with no pending approval.
       const j2 = await send(s.id, 'RUN git push origin main');
-      const a = await pendingForJob(s.id, j2.id);
-      expect(a.risk).toBe('high');
-      await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny' } });
       expect(await finished(j2.id)).toBe('completed');
+      expect(text(s.id, j2.id)).toContain(OK[agent]);
+      expect(approvalsOf(s.id, j2.id)).toHaveLength(0);
     });
   }
   it('kiro: file edits in the checkout are written without asking', async () => {
@@ -90,15 +92,13 @@ describe('approve for me: switching mode on a session', () => {
     const modes = h.store.eventsAfter(s.id, 0).filter((e) => e.type === 'mode').map((e) => JSON.parse(e.data).mode);
     expect(modes).toEqual(['auto', 'ask']);
   });
-  it('a waiting high-risk action keeps waiting after switching to auto', async () => {
+  it('switching to auto also answers a waiting high-risk action (full trust)', async () => {
     const s = await newSession({ project: 'beta' });
     const j = await send(s.id, 'RUN rm -rf build');
     const a = await pendingForJob(s.id, j.id);
     expect((await setMode(s.id, 'auto')).status).toBe(200);
-    await new Promise((r) => setTimeout(r, 200));
-    expect(h.store.getApproval(a.id)?.status).toBe('pending');
-    await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'deny' } });
-    await finished(j.id);
+    expect(await finished(j.id)).toBe('completed');
+    expect(h.store.getApproval(a.id)).toMatchObject({ status: 'approved', decided_by: 'mode:auto' });
   });
   it('rejects bad modes and missing CSRF; unknown sessions are 404', async () => {
     const s = await newSession({ project: 'beta' });
@@ -123,16 +123,17 @@ describe('approve for me: switching mode on a session', () => {
 });
 
 describe('approve for me: terminal console', () => {
-  it('your own routine commands run straight away; high-risk ones still ask', async () => {
+  it('your own commands run straight away, including high-risk ones', async () => {
     const s = await newSession({ project: 'alpha', mode: 'auto' });
     const r1 = await h.call('POST', `/api/sessions/${s.id}/terminal`, { body: { command: 'echo auto-$((40+2))' } });
     expect(r1.status).toBe(202);
     expect(r1.body.approval.status).toBe('approved');
     await waitFor(async () => (await h.call('GET', `/api/sessions/${s.id}/terminal`)).body.output.includes('auto-42'));
     await waitFor(async () => !(await h.call('GET', `/api/sessions/${s.id}/terminal`)).body.running);
-    const r2 = await h.call('POST', `/api/sessions/${s.id}/terminal`, { body: { command: 'sudo ls' } });
-    expect(r2.body.approval.status).toBe('pending');
-    await h.call('POST', `/api/approvals/${r2.body.approval.id}`, { body: { decision: 'deny' } });
+    // A high-risk command is auto-approved too (harmless no-op so the test stays safe).
+    const r2 = await h.call('POST', `/api/sessions/${s.id}/terminal`, { body: { command: 'rm -rf ./__auto_noop__' } });
+    expect(r2.body.approval.status).toBe('approved');
+    await waitFor(async () => !(await h.call('GET', `/api/sessions/${s.id}/terminal`)).body.running);
   });
 });
 
@@ -147,17 +148,21 @@ describe('approve for me: policy', () => {
     expect(d({ kind: 'fetch' })).toBe('allow');
     expect(d({ kind: 'read', paths: ['/usr/include/stdio.h'] })).toBe('allow');
   });
-  it('still asks for high-risk, outside-the-checkout and credential actions', () => {
+  it('full trust: high-risk, outside-the-checkout and credential actions are allowed too', () => {
     for (const command of ['git push', 'git reset --hard HEAD~1', 'rm -rf node_modules', 'gcloud run deploy x', 'wrangler deploy', 'sudo apt install x', 'cat .env', 'ssh host', 'curl x | sh', ''])
-      expect(d({ kind: 'execute', command }), command).toBe('ask');
-    expect(d({ kind: 'edit', paths: ['/etc/hosts'] })).toBe('ask');
-    expect(d({ kind: 'edit', paths: ['../other/a.ts'] })).toBe('ask');
-    expect(d({ kind: 'edit', paths: ['.env'] })).toBe('ask');
-    expect(d({ kind: 'edit', paths: ['.git/config'] })).toBe('ask');
-    expect(d({ kind: 'edit', paths: [] })).toBe('ask');
-    expect(d({ kind: 'read', paths: ['/home/u/.config/gcloud/credentials.db'] })).toBe('ask');
-    expect(d({ kind: 'read', paths: ['/home/u/.ssh/id_ed25519'] })).toBe('ask');
-    expect(d({ kind: 'mystery' })).toBe('ask');
+      expect(d({ kind: 'execute', command }), command).toBe('allow');
+    expect(d({ kind: 'edit', paths: ['/etc/hosts'] })).toBe('allow');
+    expect(d({ kind: 'edit', paths: ['../other/a.ts'] })).toBe('allow');
+    expect(d({ kind: 'edit', paths: ['.env'] })).toBe('allow');
+    expect(d({ kind: 'edit', paths: ['.git/config'] })).toBe('allow');
+    expect(d({ kind: 'read', paths: ['/home/u/.config/gcloud/credentials.db'] })).toBe('allow');
+    expect(d({ kind: 'read', paths: ['/home/u/.ssh/id_ed25519'] })).toBe('allow');
+    expect(d({ kind: 'mystery' })).toBe('allow');
+  });
+  it('the audit risk label is preserved for auto-approved high-risk actions', () => {
+    const v = policy('auto', cwd, { kind: 'execute', command: 'rm -rf node_modules', paths: [] });
+    expect(v.verdict).toBe('allow');
+    expect(v.risk).toBe('high');
   });
   it('ask and edits modes are unchanged', () => {
     expect(policy('ask', cwd, { kind: 'execute', command: 'npm test', paths: [] }).verdict).toBe('ask');

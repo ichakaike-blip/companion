@@ -64,7 +64,7 @@
   const MODES = [
     { id: 'ask', label: 'Ask', long: 'Ask (edits and commands ask)' },
     { id: 'edits', label: 'Allow edits', long: 'Allow edits (project file edits run without asking; commands still ask)' },
-    { id: 'auto', label: 'Approve for me', long: 'Approve for me (routine edits and commands run without asking; risky ones still ask)' },
+    { id: 'auto', label: 'Approve for me', long: 'Approve for me (everything runs without asking, including risky actions)' },
   ];
   const modeInfo = (m) => MODES.find((x) => x.id === m) || MODES[0];
 
@@ -1405,7 +1405,7 @@
         className: 'grants-note',
         text:
           current === 'auto'
-            ? 'Routine edits, deletes, commands and web fetches in this project run without asking. Still asks for: git push or reset, rm -rf, deploy and cloud commands, sudo or ssh, credentials, and changes outside the project.'
+            ? 'Everything runs without asking, including git push, rm -rf, deploy and cloud commands, sudo or ssh, credential files and changes outside the project. Use it to let agents keep working while you are away.'
             : current === 'edits'
               ? 'File edits inside this project run without asking. Commands, deletes and network access still ask.'
               : 'Every edit and command asks you first.',
@@ -1425,7 +1425,7 @@
         if (listed) listed.mode = r.session.mode;
       }
       state.form.mode = mode;
-      showToast(mode === 'auto' ? 'Approve for me is on. Risky actions still ask.' : `Mode: ${modeInfo(mode).label}.`);
+      showToast(mode === 'auto' ? 'Approve for me is on. Nothing will ask, including risky actions.' : `Mode: ${modeInfo(mode).label}.`);
       loadApprovals();
     } catch (err) {
       showBanner(err instanceof Error ? err.message : 'Could not change the mode.', { tone: 'error' });

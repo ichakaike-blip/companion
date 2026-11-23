@@ -168,7 +168,7 @@ enum PermissionMode {
   auto(
     'auto',
     'Approve for me',
-    'Routine edits, deletes, commands and web fetches in this project run without asking. Still asks before git push or reset, rm -rf, deploy and cloud commands, sudo or ssh, anything touching credentials, and changes outside the project.',
+    'Everything runs without asking, including git push, rm -rf, deploy and cloud commands, sudo or ssh, credential files and changes outside the project. Use it to let agents keep working while you are away.',
   );
   const PermissionMode(this.wire, this.label, this.explain);
   final String wire;

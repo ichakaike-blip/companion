@@ -41,7 +41,7 @@ State lives outside the repo in `~/.local/state/companion-coding/` (0700): `codi
 * **Approvals:** agents never get skip-permission or trust flags. Every tool permission request goes through `policy.ts`:
   * Reads inside the checkout run without asking.
   * Edits inside the checkout run without asking only in "edits" mode.
-  * Commands, deletes, network access, anything outside the checkout, and `.env`/keys/`.git` always ask the owner.
+  * In "Ask" and "Allow edits" modes, commands, deletes, network access, anything outside the checkout, and `.env`/keys/`.git` ask the owner.
     git push, deploys, rm -rf and sudo are flagged high risk.
   * An approval is bound to its session and job, can be decided once, and the agent is always answered `allow_once`/`accept`,
     never the agent's own "always" (its scope, e.g. a whole tool, is broader than what the owner approved).
@@ -59,7 +59,9 @@ State lives outside the repo in `~/.local/state/companion-coding/` (0700): `codi
   * "Always" also answers other actions in the same session already waiting on a covered scope.
   * Revoke from Approvals (web) or the Permissions sheet (app); the next matching action asks again.
 * **Modes:** "Ask" asks for every edit and command. "Allow edits" only pre-approves file edits inside the checkout;
-  commands still ask. Modes and remembered approvals are independent.
+  commands still ask. "Approve for me" (`auto`) is full trust: every action runs without asking, including high-risk
+  ones, so agents can work unattended; the policy's risk label is kept in the verdict. Modes and remembered approvals
+  are independent.
 * **Codex sandbox:** read-only in ask mode and workspace-write in edits mode, with approval policy `untrusted`.
 * **No shell for prompts:** prompts go inside JSON-RPC bodies on stdin, and every subprocess uses argv. The terminal console
   runs `bash -c` only after the owner approves that exact command.
