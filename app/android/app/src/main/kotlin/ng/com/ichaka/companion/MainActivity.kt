@@ -3,6 +3,8 @@ package ng.com.ichaka.companion
 import android.Manifest
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
+import android.content.ClipboardManager
+import java.io.ByteArrayOutputStream
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -30,6 +32,8 @@ class MainActivity : FlutterActivity() {
         channel = ch
         ch.setMethodCallHandler { call, result ->
             when (call.method) {
+                "clipboardImage" -> pasteClipboardImage(result)
+                "readImageUri" -> readImageUri(Uri.parse(call.argument<String>("uri") ?: ""), result)
                 "activityPermission" -> {
                     if (Build.VERSION.SDK_INT < 29 || checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED) {
                         result.success(true)
@@ -68,6 +72,46 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+    }
+
+    private fun pasteClipboardImage(result: MethodChannel.Result) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip = clipboard.primaryClip
+        if (clip == null || clip.itemCount == 0) { result.success(null); return }
+        val uri = clip.getItemAt(0).uri
+        if (uri == null || uri.scheme != "content") { result.success(null); return }
+        readImageUri(uri, result)
+    }
+
+    private fun readImageUri(uri: Uri, result: MethodChannel.Result) {
+        if (uri.scheme != "content") { result.success(null); return }
+        Thread {
+            try {
+                val mime = contentResolver.getType(uri) ?: ""
+                val ext = when (mime) {
+                    "image/png" -> "png"
+                    "image/jpeg" -> "jpg"
+                    "image/webp" -> "webp"
+                    "image/gif" -> "gif"
+                    else -> { runOnUiThread { result.success(null) }; return@Thread }
+                }
+                val output = ByteArrayOutputStream()
+                contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input)
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        require(output.size() + count <= 10 * 1024 * 1024) { "Clipboard image exceeds 10 MB" }
+                        output.write(buffer, 0, count)
+                    }
+                }
+                val data = mapOf("name" to "pasted-${System.currentTimeMillis()}.$ext", "mime" to mime, "bytes" to output.toByteArray())
+                runOnUiThread { result.success(data) }
+            } catch (error: Exception) {
+                runOnUiThread { result.error("CLIPBOARD_IMAGE", "Could not read clipboard image", null) }
+            }
+        }.start()
     }
 
     // The bubble relaunches this activity with an action; tell Flutter right away.

@@ -10,6 +10,8 @@ import '../ui/widgets.dart';
 import 'coding_widgets.dart';
 import 'controller.dart';
 import 'models.dart';
+import 'image_clipboard.dart';
+import 'voice_prompt.dart';
 
 enum _Pane { chat, changes, terminal }
 
@@ -111,6 +113,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
   void _addFile(String name, String mime, List<int> bytes) {
     if (bytes.length > _maxFileBytes) return _say('$name is over 10 MB.');
+    if (_files.fold<int>(0, (total, f) => total + f.bytes.length) + bytes.length > 20 * 1024 * 1024) return _say('Attachments must total under 20 MB.');
     if (_files.length >= 6) return _say('Up to 6 files per message.');
     setState(() => _files.add(OutgoingFile(name, mime, bytes)));
   }
@@ -159,10 +162,11 @@ class _SessionScreenState extends State<SessionScreen> {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       backgroundColor: Palette.page,
       builder: (ctx) => SafeArea(
         child: StatefulBuilder(
-          builder: (ctx, setSheet) => Column(
+          builder: (ctx, setSheet) => SingleChildScrollView(child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
@@ -190,6 +194,14 @@ class _SessionScreenState extends State<SessionScreen> {
                   _pickFile();
                 },
               ),
+              ListTile(
+                leading: const Icon(Icons.content_paste_rounded),
+                title: const Text('Paste image'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  ImageClipboard.paste(onImage:(f)=>_addFile(f.name,f.mime,f.bytes),onError:(message)=>_say(message));
+                },
+              ),
               const Divider(height: 1),
               SwitchListTile(
                 secondary: const Icon(Icons.phone_android_rounded),
@@ -203,6 +215,7 @@ class _SessionScreenState extends State<SessionScreen> {
                 },
               ),
             ],
+            ),
           ),
         ),
       ),
@@ -228,7 +241,7 @@ class _SessionScreenState extends State<SessionScreen> {
   );
 
   void _setPane(_Pane p) {
-    setState(() => _pane = p);
+    setState(() { _pane = p; _dictating = false; });
     if (p == _Pane.changes && s.diff == null) s.loadDiff();
     if (p == _Pane.terminal && s.terminal == null) s.loadTerminal();
   }
@@ -327,6 +340,12 @@ class _SessionScreenState extends State<SessionScreen> {
                   _Pane.terminal => _terminal(),
                 },
               ),
+              if (_pane == _Pane.chat && s.tokenUsage!=null)
+                TextButton(onPressed:()=>showModalBottomSheet<void>(context:context,showDragHandle:true,builder:(_)=>SafeArea(
+                  child:Column(mainAxisSize:MainAxisSize.min,children:[
+                    for(final entry in {'inputTokens':'Input','cachedInputTokens':'Cached input','outputTokens':'Output'}.entries)
+                      ListTile(title:Text(entry.value),trailing:Text('${s.tokenUsage?[entry.key] ?? 0}')),
+                  ]))),child:Text("Usage · ${s.tokenUsage?['totalTokens']} tokens")),
               if (_pane == _Pane.chat) _composer(),
             ],
           ),
@@ -384,6 +403,15 @@ class _SessionScreenState extends State<SessionScreen> {
 
   Widget _chat() {
     final items = s.items;
+    final rows = <List<TranscriptItem>>[];
+    for(final item in items) {
+      final previous = rows.lastOrNull?.last;
+      if(item.kind==ItemKind.tool && previous?.kind==ItemKind.tool && previous?.jobId==item.jobId){
+        rows.last.add(item);
+      }else{
+        rows.add([item]);
+      }
+    }
     final loose = s.pending.where((a) => !items.any((i) => i.approvalId == a.id)).toList();
     if (items.isEmpty && loose.isEmpty) {
       return Center(
@@ -396,10 +424,19 @@ class _SessionScreenState extends State<SessionScreen> {
     return ListView.builder(
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(Space.page, 4, Space.page, 16),
-      itemCount: items.length + loose.length,
+      itemCount: rows.length + loose.length,
       itemBuilder: (context, i) {
-        if (i >= items.length) return _approval(loose[i - items.length]);
-        return _item(items[i]);
+        if (i >= rows.length) return _approval(loose[i - rows.length]);
+        final row=rows[i];
+        if(row.length==1) return _item(row.first);
+        final failed=row.where((it)=>it.status=='failed'||it.status=='denied').length;
+        final running=row.any((it)=>['running','pending','in_progress'].contains(it.status));
+        return ExpansionTile(
+          key:PageStorageKey('tools-${row.first.seq}'),
+          tilePadding:EdgeInsets.zero,
+          title:Text('${row.length} actions${failed>0?' · $failed failed':''}${running?' · Working…':''}',style:AppText.label),
+          children:row.map(_item).toList(),
+        );
       },
     );
   }
@@ -412,7 +449,7 @@ class _SessionScreenState extends State<SessionScreen> {
           child: Container(
             margin: const EdgeInsets.only(top: 10, left: 48),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            decoration: BoxDecoration(color: Palette.text, borderRadius: BorderRadius.circular(Radii.tile)),
+            decoration: BoxDecoration(color: const Color(0xff173e36), borderRadius: BorderRadius.circular(Radii.tile)),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               mainAxisSize: MainAxisSize.min,
@@ -437,8 +474,15 @@ class _SessionScreenState extends State<SessionScreen> {
         );
       case ItemKind.assistant:
         return Padding(
-          padding: const EdgeInsets.only(top: 10, right: 12),
-          child: SelectionArea(child: RichReply(it.text, style: AppText.body)),
+          padding: const EdgeInsets.symmetric(vertical:10),
+          child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Row(children:[
+              Text({'antigravity':'AGY','codex':'Codex','kiro':'Kiro'}[s.session?.agent]??'Assistant',style:const TextStyle(color:Color(0xff146957),fontWeight:FontWeight.w700)),
+              const Spacer(),
+              IconButton(tooltip:'Copy reply',icon:const Icon(Icons.copy_outlined,size:17),onPressed:()=>Clipboard.setData(ClipboardData(text:it.text))),
+            ]),
+            RichReply(it.text,style:AppText.body.copyWith(fontSize:16,height:1.6)),
+          ]),
         );
       case ItemKind.tool:
         return Padding(padding: const EdgeInsets.only(top: 8), child: _ToolRow(it));
@@ -563,6 +607,18 @@ class _SessionScreenState extends State<SessionScreen> {
     );
   }
 
+  bool _dictating = false;
+
+  void _voiceComplete(String draft, String? message) {
+    if (!mounted) return;
+    setState(() => _dictating = false);
+    if (message != null) _say(message);
+    if (draft.trim().isEmpty) return;
+    final prefix = _prompt.text.isEmpty ? '' : '${_prompt.text}\n';
+    final text = prefix + draft.trim();
+    _prompt.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+  }
+
   Widget _composer() {
     final job = s.activeJob;
     return Container(
@@ -582,7 +638,7 @@ class _SessionScreenState extends State<SessionScreen> {
               ),
             ),
           if (_files.isNotEmpty) ...[_fileChips(), const SizedBox(height: 6)],
-          Row(
+          if (_dictating) VoicePrompt(s.voice, onComplete: _voiceComplete) else Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Pressable(
@@ -603,6 +659,8 @@ class _SessionScreenState extends State<SessionScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: TextField(
+                  contentInsertionConfiguration: ImageClipboard.insertion(onImage:(f)=>_addFile(f.name,f.mime,f.bytes),onError:(message)=>_say(message)),
+                  contextMenuBuilder: (ctx, state) => ImageClipboard.menu(ctx,state,onImage:(f)=>_addFile(f.name,f.mime,f.bytes),onError:(message)=>_say(message)),
                   controller: _prompt,
                   minLines: 1,
                   maxLines: 6,
@@ -612,6 +670,7 @@ class _SessionScreenState extends State<SessionScreen> {
                 ),
               ),
               const SizedBox(width: 8),
+              IconButton(tooltip: 'Dictate prompt', onPressed: () => setState(() => _dictating = true), icon: const Icon(Icons.mic_none_rounded)),
               Pressable(
                 onTap: s.sending ? null : _send,
                 semanticLabel: job != null ? 'Send to the running agent' : 'Send',

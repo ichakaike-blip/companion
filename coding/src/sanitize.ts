@@ -49,7 +49,7 @@ export function clip(text: string, max = 20_000): string {
 }
 
 /** Environment for agent and git child processes: no service secrets, just what CLIs need. */
-export function childEnv(path: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+export function childEnv(path: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keep = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TZ', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'JAVA_HOME'];
   const env: NodeJS.ProcessEnv = { PATH: path, TERM: 'dumb', NO_COLOR: '1', GIT_TERMINAL_PROMPT: '0' };
   for (const k of keep) if (process.env[k]) env[k] = process.env[k];

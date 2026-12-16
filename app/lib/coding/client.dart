@@ -151,6 +151,38 @@ class CodingClient {
     return l is List ? l.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList() : const [];
   }
 
+  Future<Map<String, dynamic>> voice(String id, Map<String, dynamic> body) async =>
+      _map(await _call("POST", "/api/sessions/${Uri.encodeComponent(id)}/voice", body: body, timeout: const Duration(seconds: 35)));
+
+  Future<Map<String, dynamic>> teamConfig() async => _map(await _call('GET', '/api/teams/config', timeout: const Duration(seconds: 60)));
+  Future<List<Map<String, dynamic>>> teamRuns() async => _items(await _call('GET', '/api/teams'), 'runs');
+  Future<Map<String, dynamic>> teamRun(String id) async => _map(await _call('GET', '/api/teams/${Uri.encodeComponent(id)}'));
+  Future<Map<String, dynamic>> createTeam(Map<String, dynamic> input) async =>
+      _map(_map(await _call('POST', '/api/teams', body: input, timeout: const Duration(seconds: 90)))['run']);
+  Future<Map<String,dynamic>> teamUsage({bool fresh=false,String? teamId}) async => _map(await _call('GET','/api/teams/usage',query:{if(fresh)'fresh':'1','team':?teamId},timeout:const Duration(seconds:60)));
+  Future<Map<String, dynamic>> teamChat(String id) async => _map(await _call('GET', '/api/teams/${Uri.encodeComponent(id)}/chat'));
+  Future<void> messageTeam(String id, String prompt, {List<OutgoingFile> files = const []}) async {
+    await _call('POST', '/api/teams/${Uri.encodeComponent(id)}/messages', body:{'prompt':prompt,if(files.isNotEmpty)'attachments':[for(final f in files)f.toJson()]},timeout:const Duration(minutes:3));
+  }
+  Future<Uint8List> teamImage(String id, String path) async {
+    if (!hasSession) await bootstrap();
+    final r = await _guard(_http.get(_uri('/api/teams/${Uri.encodeComponent(id)}/image',{'path':path}),headers:_headers()),const Duration(seconds:30));
+    if (r.statusCode>=400) _decode(r);
+    return r.bodyBytes;
+  }
+  Future<void> configureTeam(String id, Map<String,dynamic> changes) async {
+    await _call('POST','/api/teams/${Uri.encodeComponent(id)}/settings',body:changes);
+  }
+  Future<void> handoffTeam(String id, String lead) async {
+    await _call('POST','/api/teams/${Uri.encodeComponent(id)}/handoff',body:{'lead':lead});
+  }
+  Future<void> reviewTeam(String id) async {
+    await _call('POST','/api/teams/${Uri.encodeComponent(id)}/review',body:const {});
+  }
+  Future<void> teamAction(String id, {required bool resume}) async {
+    await _call('POST', '/api/teams/${Uri.encodeComponent(id)}/${resume ? 'resume' : 'cancel'}', body: const {});
+  }
+
   Future<List<Project>> projects() async => [for (final p in _items(await _call('GET', '/api/projects'), 'projects')) Project.fromJson(p)];
   /// Creates an empty git project on the VM; with `github`, also a private GitHub repo. Returns the project and,
   /// for GitHub, its URL or the error (the local project exists either way).

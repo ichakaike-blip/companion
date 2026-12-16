@@ -92,6 +92,7 @@ void main() {
     expect(find.text('Photo or screenshot'), findsOneWidget);
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('PDF or file'), findsOneWidget);
+    expect(find.text('Paste image'), findsOneWidget);
     await t.tap(find.text('Needs the Android emulator'));
     await settle(t);
     Navigator.of(t.element(find.text('Camera'))).pop();

@@ -32,6 +32,14 @@ export interface Config {
   tailnetListen: string;
   /** Extra host names accepted on the tailnet listener (MagicDNS name). Port is appended. */
   tailnetNames: string[];
+  /** ntfy server that delivers phone notifications (self-hosted or https://ntfy.sh). */
+  ntfyUrl: string;
+  /** ntfy topic. It acts as a password on a public server. Empty = notifications off. */
+  ntfyTopic: string;
+  /** Optional ntfy access token (sent as a Bearer token), for servers with access control. */
+  ntfyToken: string;
+  /** Base URL the phone calls for the Approve/Deny buttons. Must be a tailnet address. */
+  notifyBase: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -42,14 +50,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // The identity check depends on the peer being tailscaled on loopback.
     throw new Error(`CODING_HOST must be loopback, got ${host}`);
   }
+  const publicHosts = (env.CODING_PUBLIC_HOSTS ?? 'dev-workstation.tail2a63a8.ts.net').split(',').map((s) => s.trim()).filter(Boolean);
   return {
+    ntfyUrl: (env.CODING_NTFY_URL ?? 'https://ntfy.sh').trim().replace(/\/+$/, ''),
+    ntfyTopic: (env.CODING_NTFY_TOPIC ?? '').trim(),
+    ntfyToken: (env.CODING_NTFY_TOKEN ?? '').trim(),
+    notifyBase: (env.CODING_NOTIFY_BASE ?? (publicHosts[0] ? `https://${publicHosts[0]}` : '')).trim().replace(/\/+$/, ''),
     host,
     port,
     projectsRoot: env.CODING_PROJECTS_ROOT ?? join(home, 'projects'),
     stateDir: env.CODING_STATE_DIR ?? join(home, '.local', 'state', 'companion-coding'),
     reportsDir: env.CODING_REPORTS_DIR ?? join(home, 'setup-reports'),
     emulatorLock: env.CODING_EMULATOR_LOCK ?? join(home, 'setup-reports', 'emulator.lock'),
-    publicHosts: (env.CODING_PUBLIC_HOSTS ?? 'dev-workstation.tail2a63a8.ts.net').split(',').map((s) => s.trim()).filter(Boolean),
+    publicHosts,
     ownerLogin: env.CODING_OWNER_LOGIN ?? '',
     maxJobs: Math.max(1, Math.min(8, Number(env.CODING_MAX_JOBS ?? 6))),
     excluded: ['cloudflare'],

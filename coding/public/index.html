@@ -8,7 +8,7 @@
   <title>Companion Coding</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
-</head>
+<link rel="stylesheet" href="/reply.css"></head>
 <body>
   <div id="app" class="app-shell" data-state="loading">
     <!-- Mobile drawer scrim -->
@@ -25,7 +25,7 @@
           </span>
           <div class="brand-text">
             <span class="brand-name">Companion</span>
-            <span class="brand-sub">Coding</span>
+            <span class="brand-sub">Individual</span>
           </div>
         </div>
         <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Close sessions drawer">
@@ -34,6 +34,7 @@
       </div>
 
       <div class="sidebar-actions">
+        <a class="pill-btn full-width" href="/team.html">Team workspace ↗</a>
         <button id="btn-new-session" class="pill-btn pill-btn-primary full-width" type="button">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           <span>New session</span>
@@ -45,15 +46,8 @@
         <button id="btn-refresh-sessions" class="text-btn" type="button" aria-label="Refresh sessions">Refresh</button>
       </div>
 
-      <div id="sessions-list" class="sessions-list" role="list" aria-label="Coding sessions"></div>
+      <input type="search" class="thread-filter" id="search-sessions" placeholder="Find a session or project" aria-label="Search sessions"><div id="sessions-list" class="sessions-list" role="list" aria-label="Coding sessions"></div>
 
-      <section id="usage-panel" class="usage-panel" aria-label="Plan usage">
-        <div class="sidebar-section-header">
-          <span class="section-caption">Plan usage</span>
-          <button id="btn-refresh-usage" class="text-btn" type="button" aria-label="Refresh plan usage">Refresh</button>
-        </div>
-        <div id="usage-list" class="usage-list"></div>
-      </section>
       <div class="sidebar-footer">
         <div class="owner-meta">
           <span id="owner-badge" class="owner-pill" title="Signed-in owner">Connecting…</span>
@@ -77,6 +71,7 @@
           </div>
         </div>
         <div class="topbar-right">
+          <button id="workspace-tools" type="button" aria-expanded="false" aria-controls="tool-tabs">Tools</button>
           <button id="btn-connection-pill" class="conn-pill" type="button" data-conn="connecting" aria-live="polite" title="Connection status — tap to reconnect">
             <span class="conn-dot" aria-hidden="true"></span>
             <span id="conn-label">Connecting</span>
@@ -110,7 +105,7 @@
       </div>
 
       <!-- Segmented Workspace Tabs -->
-      <nav class="tabbar" role="tablist" aria-label="Workspace panels">
+      <nav class="tabbar" id="tool-tabs" hidden role="tablist" aria-label="Workspace panels">
         <button class="tab-pill" role="tab" id="tab-chat" data-tab="chat" aria-selected="true" aria-controls="panel-chat" type="button">
           <span>Chat</span>
         </button>
@@ -143,6 +138,7 @@
 
       <!-- Workspace Panels -->
       <div class="panels">
+        <button id="back-chat" type="button" aria-keyshortcuts="Escape" hidden><span aria-hidden="true">←</span> Back to chat</button>
         <!-- CHAT PANEL -->
         <section id="panel-chat" class="panel panel-chat" role="tabpanel" aria-labelledby="tab-chat">
           <div id="chat-scroll" class="chat-scroll" tabindex="0" aria-label="Conversation timeline">
@@ -154,6 +150,14 @@
 
           <!-- Composer -->
           <div id="composer-wrap" class="composer-wrap">
+            <div class="session-dock"><button id="permission-link" type="button" hidden></button><details class="session-meter"><summary id="session-usage">Usage</summary><div><strong id="session-breakdown"></strong>      <section id="usage-panel" class="usage-panel" aria-label="Plan usage">
+        <div class="sidebar-section-header">
+          <span class="section-caption">Plan usage</span>
+          <button id="btn-refresh-usage" class="text-btn" type="button" aria-label="Refresh plan usage">Refresh</button>
+        </div>
+        <div id="usage-list" class="usage-list"></div>
+      </section>
+</div></details></div>
             <div id="composer-meta-row" class="composer-meta-row" hidden>
               <button id="btn-attach" class="toggle-chip" type="button">Attach photo or file</button>
               <input id="file-input" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md,.json,.csv,.log,.yaml,.yml" hidden>
@@ -170,6 +174,7 @@
               </button>
               <label class="sr-only" for="prompt-input">Coding prompt</label>
               <textarea id="prompt-input" class="composer-input" rows="1" placeholder="Ask your coding agent…" autocomplete="off" enterkeyhint="send"></textarea>
+              <button id="voice-mic" class="icon-btn" type="button" title="Dictate prompt (Alt+M)" aria-label="Dictate prompt"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg></button>
               <button id="btn-send-prompt" class="send-btn" type="submit" aria-label="Send prompt" disabled>
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
               </button>
@@ -336,7 +341,14 @@
   <!-- Toast notification region -->
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
+  <dialog id="voice-review" aria-labelledby="voice-status">
+    <strong id="voice-status" role="status"></strong>
+    <textarea id="voice-preview" rows="7" aria-label="Voice draft"></textarea>
+    <button id="voice-cancel" type="button">Cancel</button>
+    <button id="voice-stop" type="button">Stop</button>
+  </dialog>
   <script src="/approval-ui.js" defer></script>
+  <script src="/reply.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

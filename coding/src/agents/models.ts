@@ -24,8 +24,8 @@ export function parseAgyModels(out: string): ModelInfo[] {
     .map((p) => ({ id: p[0]!.trim(), name: p[1]!.trim() }));
 }
 
-async function codexModels(path: string): Promise<{ models: ModelInfo[]; def: string | null }> {
-  const peer = new RpcPeer('codex', ['app-server'], { cwd: process.env.HOME ?? '/', path, jsonrpcField: false });
+async function codexModels(path: string, runtime: { args?: string[]; env?: NodeJS.ProcessEnv } = {}): Promise<{ models: ModelInfo[]; def: string | null }> {
+  const peer = new RpcPeer('codex', [...(runtime.args ?? []), 'app-server'], { cwd: process.env.HOME ?? '/', path, jsonrpcField: false, env: runtime.env });
   const timer = setTimeout(() => void peer.kill(), 20_000);
   try {
     await peer.request('initialize', { clientInfo: { name: 'companion_coding', title: 'Companion Coding', version: '0.1.0' }, capabilities: null });
@@ -57,6 +57,7 @@ export class ModelCatalog {
   constructor(
     private path: string,
     private ttlMs = 10 * 60_000,
+    private runtime: { args?: string[]; env?: NodeJS.ProcessEnv } = {},
   ) {}
 
   async get(agent: 'codex' | 'kiro' | 'antigravity'): Promise<AgentModels> {
@@ -94,7 +95,7 @@ export class ModelCatalog {
         if (!models.length) return { available: false, models: [], defaultModel: '', reason: 'agy returned no models (is it logged in?)', fetchedAt: at };
         return { available: true, models, defaultModel: models[0]!.id, fetchedAt: at };
       }
-      const { models, def } = await codexModels(this.path);
+      const { models, def } = await codexModels(this.path, this.runtime);
       if (!models.length) return { available: false, models: [], defaultModel: '', reason: 'codex returned no models (is it logged in?)', fetchedAt: at };
       return { available: true, models, defaultModel: def ?? models[0]!.id, fetchedAt: at };
     } catch (e) {

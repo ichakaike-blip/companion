@@ -1,3 +1,4 @@
+import { HttpError } from '../projects.js';
 import { RpcPeer } from './rpc.js';
 import { BUILD_CMD, type Adapter, type TurnContext, type TurnResult } from './types.js';
 import { clip } from '../sanitize.js';
@@ -62,7 +63,7 @@ export class AcpAdapter implements Adapter {
   ) {}
 
   async run(ctx: TurnContext): Promise<TurnResult> {
-    const peer = new RpcPeer(this.cmd, this.args, { cwd: ctx.cwd, path: ctx.agentPath });
+    const peer = new RpcPeer(this.cmd, [...this.args, ...(ctx.runtime?.args ?? [])], { cwd: ctx.cwd, path: ctx.agentPath, env: ctx.runtime?.env });
     ctx.onProcess(peer.proc);
     const kinds = new Map<string, { kind: string; title: string; command?: string }>();
     let sessionId = '';
@@ -192,18 +193,30 @@ export class AcpAdapter implements Adapter {
           if (cancelled || ctx.signal.aborted) return false;
           const p: any[] = [{ type: 'text', text }];
           if (canImage) for (const im of images) p.push({ type: 'image', mimeType: im.mime, data: readFileSync(im.abs).toString('base64') });
-          extra.push(peer.request('session/prompt', { sessionId, prompt: p }));
+          const delivery = peer.request('session/prompt', { sessionId, prompt: p });
+          // ACP resolves only when a turn finishes. Catch prompt refusals before
+          // recording delivery, and never let a rejected addition fail the original turn.
+          let pending=true;
+          const failure='Message not delivered. AGY may be waiting for approval or an answer. Check Activity and retry.';
+          const guarded=delivery.catch(()=>{
+            if(!pending && !ctx.signal.aborted)ctx.emit('error',{message:failure});
+            return null;
+          });
+          extra.push(guarded);
+          const result=await Promise.race([guarded,new Promise(resolve=>setTimeout(resolve,400))]);
+          pending=false;
+          if(result===null)throw new HttpError(409,failure);
           return true;
         });
       let r: any = await peer.request('session/prompt', { sessionId, prompt });
       let awaited = 0;
-      while (awaited < extra.length) r = await extra[awaited++];
+      while (awaited < extra.length) r = (await extra[awaited++]) ?? r;
       if (this.steerByPrompt) {
         // Done when every prompt has ended, no command is still running and nothing has arrived for 3 s. A command
         // that reports nothing for 20 minutes is given up on (the job's own 2-hour limit still applies).
         const idle = () => Date.now() - lastActivity;
         while (!cancelled && !ctx.signal.aborted && (awaited < extra.length || (openTools.size > 0 && idle() < 20 * 60_000) || idle() < 3000)) {
-          if (awaited < extra.length) r = await extra[awaited++];
+          if (awaited < extra.length) r = (await extra[awaited++]) ?? r;
           else await new Promise((res) => setTimeout(res, 250));
         }
       }

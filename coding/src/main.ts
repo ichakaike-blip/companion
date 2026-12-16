@@ -13,7 +13,12 @@ import { tailscaleIdentify, ownerLogin, isTailnetAddr } from './auth.js';
 import { createApp, listen } from './server.js';
 import type { Server } from 'node:http';
 import { Delegations, delegateScript } from './delegate.js';
+import { BedrockUsage } from './bedrock-usage.js';
+import { TeamUsageReader } from './team-usage.js';
+import { Teams } from './teams.js';
+import { teamProfiles } from './team-profile.js';
 import { UsageReader } from './usage.js';
+import { NtfyNotifier, notifyConfigProblem } from './notify.js';
 
 const cfg = loadConfig();
 process.env.PATH = cfg.agentPath; // git, tailscale, flock and the agent CLIs resolve from here
@@ -31,7 +36,14 @@ let ownerKnown: string | null = null;
 // "Ask another agent" tool: a stdio MCP server per Kiro/Antigravity turn that calls back over loopback.
 const distDir = dirname(fileURLToPath(import.meta.url));
 let delegations: Delegations | null = null;
+let teams: Teams | undefined;
+const profiles = teamProfiles(cfg.agentPath, cfg.stateDir);
 const runner = new JobRunner(store, adapters, {
+  beforeStart: async (s) => {if(s.agent==='antigravity'&&teams?.forSession(s.id))await teamUsage.assertAgyAvailable();},
+  canStart: (s, running) => teams?.canStart(s, running, cfg.maxJobs) ?? true,
+  runtimeFor: (s) => teams?.forSession(s.id) ? profiles.runtime(s.agent) : undefined,
+  actionAllowed: (s, kind, command) => teams?.actionAllowed(s, kind, command) ?? true,
+  waitForAction: (s,kind,command,signal) => teams?.waitForAction(s,kind,command,signal) ?? Promise.resolve(true),
   maxJobs: cfg.maxJobs,
   agentPath: cfg.agentPath,
   emulatorLock: cfg.emulatorLock,
@@ -39,10 +51,24 @@ const runner = new JobRunner(store, adapters, {
   owner: () => ownerKnown,
   mcpFor: (s, jobId) => delegations?.mcpFor(s, jobId) ?? [],
 });
-delegations = new Delegations(store, () => runner, catalog, { baseUrl: `http://127.0.0.1:${cfg.port}`, nodePath: process.execPath, scriptPath: delegateScript(distDir) });
+teams = new Teams(store, runner, profiles);
+const bedrockUsage = new BedrockUsage(store);
+const teamUsage = new TeamUsageReader({profiles,agentPath:cfg.agentPath,scratchDir:cfg.stateDir},bedrockUsage);
+void bedrockUsage.backfill();
+delegations = new Delegations(store, () => runner, catalog, { baseUrl: `http://127.0.0.1:${cfg.port}`, nodePath: process.execPath, scriptPath: delegateScript(distDir), teams });
 const usage = new UsageReader({ agentPath: cfg.agentPath, scratchDir: cfg.stateDir });
 const terminal = new Terminal(store, runner, cfg.stateDir, cfg.agentPath, assertCwd);
 const results = new Results(store, cfg.reportsDir, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
+
+// Phone notifications (ntfy): approval requests with Approve/Deny buttons, and "run finished". Off until a topic is set.
+if (cfg.ntfyTopic) {
+  const problem = notifyConfigProblem({ url: cfg.ntfyUrl, topic: cfg.ntfyTopic, actionBase: cfg.notifyBase });
+  if (problem) console.error(`notifications disabled: ${problem}`);
+  else {
+    new NtfyNotifier(store, { url: cfg.ntfyUrl, topic: cfg.ntfyTopic, token: cfg.ntfyToken || undefined, actionBase: cfg.notifyBase }).attach();
+    console.log(`notifications on: ntfy at ${new URL(cfg.ntfyUrl).host}, buttons call ${new URL(cfg.notifyBase).host}`);
+  }
+}
 
 let owner: Promise<string> | null = null;
 const getOwner = () => (owner ??= ownerLogin(cfg.ownerLogin).catch((e) => ((owner = null), Promise.reject(e))));
@@ -57,9 +83,10 @@ if (cfg.tailnetListen) {
 }
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: tailscaleIdentify, owner: () => getOwner().then((o) => (ownerKnown = o)), publicDir, tailnetHosts, delegations, usage });
+const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: tailscaleIdentify, owner: () => getOwner().then((o) => (ownerKnown = o)), publicDir, tailnetHosts, delegations, usage, teams, teamUsage });
 
 runner.reconcile();
+teams.start();
 const servers: Server[] = [await listen(app, 'loopback', cfg.host, cfg.port)];
 console.log(`companion-coding listening on http://${cfg.host}:${cfg.port} (loopback, for tailscale serve)`);
 if (tailnetAddr) {
@@ -80,6 +107,8 @@ const stop = async (sig: string) => {
   console.log(`${sig}: stopping; running jobs will be marked interrupted`);
   for (const s of servers) s.close();
   for (const s of servers) s.closeAllConnections();
+  teams?.stop();
+  bedrockUsage.close();
   await runner.shutdown();
   store.close();
   process.exit(0);

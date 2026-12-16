@@ -9,10 +9,15 @@ val newBuildDir: Directory =
     rootProject.layout.buildDirectory
         .dir("../../build")
         .get()
-rootProject.layout.buildDirectory.value(newBuildDir)
+// Flutter canonicalizes AOT output paths. Use the same physical directory in
+// Gradle when build/ is a symlink, so native staging sees the compiled app.
+val canonicalBuildDir: Directory = rootProject.layout.dir(
+    providers.provider { newBuildDir.asFile.canonicalFile }
+).get()
+rootProject.layout.buildDirectory.value(canonicalBuildDir)
 
 subprojects {
-    val newSubprojectBuildDir: Directory = newBuildDir.dir(project.name)
+    val newSubprojectBuildDir: Directory = canonicalBuildDir.dir(project.name)
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
 // Some plugins (e.g. flutter_pcm_sound) still compile against SDK 33, which their own AndroidX

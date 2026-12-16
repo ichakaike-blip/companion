@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content"><meta name="theme-color" content="#ffffff"><title>AGY · Companion Team</title><link rel="stylesheet" href="/team.css"><link rel="stylesheet" href="/reply.css"><script src="/reply.js" defer></script><script src="/team.js" defer></script></head>
+<body class="team-page">
+<aside id="thread-rail" aria-label="Team conversations">
+  <div class="rail-title"><span class="brand-mark" aria-hidden="true">
+            <svg viewBox="1.5 4 42.5 42.5" width="22" height="22">
+              <path fill="currentColor" d="M44 17C44 24.18 38.18 30 31 30C23.82 30 18 24.18 18 17C18 9.82 23.82 4 31 4C38.18 4 44 9.82 44 17ZM19 35.5C19 39.09 16.09 42 12.5 42C8.91 42 6 39.09 6 35.5C6 31.91 8.91 29 12.5 29C16.09 29 19 31.91 19 35.5ZM7.5 43.5C7.5 45.16 6.16 46.5 4.5 46.5C2.84 46.5 1.5 45.16 1.5 43.5C1.5 41.84 2.84 40.5 4.5 40.5C6.16 40.5 7.5 41.84 7.5 43.5Z"/>
+            </svg>
+          </span>
+          <div>Companion<small>Team</small></div><button type="button" id="close-rail" aria-label="Close conversations">×</button></div>
+  <a href="/" class="switch-workspace">Individual sessions ↗</a>
+  <button id="new-chat" type="button">＋ New chat</button>
+  <h2>Conversations</h2>
+  <input class="thread-filter" type="search" placeholder="Find a chat or project" aria-label="Search conversations" id="search-runs">
+  <select id="history" hidden aria-label="Conversation"></select>
+  <div id="run-list"></div>
+</aside>
+<button type="button" id="rail-scrim" hidden aria-label="Dismiss conversations"></button>
+<main class="chat-shell">
+<header class="chat-header">
+  <button id="show-rail" type="button" aria-label="Conversations" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 5h16M2 10h16M2 15h10"/></svg></button>
+  <div class="topic"><h1 id="topic-title">Team workspace</h1><p id="status" role="status">New chat</p></div>
+  <label class="project-field"><select id="project" aria-label="Working project"></select></label>
+  <button id="settings-button" type="button" aria-label="Chat settings" aria-expanded="false" aria-controls="settings"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg></button>
+  <button id="mobile-new" type="button" aria-label="New chat">＋</button>
+</header>
+<section id="settings" class="settings" role="dialog" aria-modal="true" aria-labelledby="settings-heading" hidden><button id="close-settings" type="button">Close</button><h2 id="settings-heading">New chat settings</h2><p id="repo-context" aria-label="Working repository"></p><p id="setup">Checking team accounts…</p><button id="refresh-config" type="button">Refresh accounts</button><label>AGY<select id="agy-model"></select></label><label>Kiro worker<select id="kiro-model"></select></label><label>Codex reviewer · Bedrock<select id="codex-model"></select></label><label>Permissions<select id="mode"><option value="edits">Allow edits · commands ask</option><option value="ask">Ask for edits and commands</option><option value="auto">Approve for me · full trust</option></select></label><p>Full trust allows all actions, including deployment.</p><label>Implementation rounds<select id="passes"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>5</option></select></label><label class="check"><input id="worktree" type="checkbox" checked>Separate worktree</label><p>Each round includes implementation and Codex review. A pass ends the task early. Resume adds a round if needed.</p><p>Permissions apply from the next action. Full trust can also approve pending requests. Model changes apply on the next job. The checkout stays fixed once a chat starts.</p><p id="settings-error" role="alert"></p><button id="save-settings" type="button">Done</button></section>
+
+<section id="conversation" class="conversation" role="log" aria-label="Conversation with AGY" aria-live="polite"><p id="chat-loading" role="status">Opening workspace…</p><div id="empty" class="empty" hidden><div class="lead-symbol"><span class="brand-mark" aria-hidden="true">
+            <svg viewBox="1.5 4 42.5 42.5" width="22" height="22">
+              <path fill="currentColor" d="M44 17C44 24.18 38.18 30 31 30C23.82 30 18 24.18 18 17C18 9.82 23.82 4 31 4C38.18 4 44 9.82 44 17ZM19 35.5C19 39.09 16.09 42 12.5 42C8.91 42 6 39.09 6 35.5C6 31.91 8.91 29 12.5 29C16.09 29 19 31.91 19 35.5ZM7.5 43.5C7.5 45.16 6.16 46.5 4.5 46.5C2.84 46.5 1.5 45.16 1.5 43.5C1.5 41.84 2.84 40.5 4.5 40.5C6.16 40.5 7.5 41.84 7.5 43.5Z"/>
+            </svg>
+          </span>
+          </div><h2>What shall we build?</h2><p>AGY coordinates, Kiro builds and Codex reviews.</p><div class="starters"><button type="button">Explain this project</button><button type="button">Plan a change</button><button type="button">Review my changes</button></div></div><div id="messages"></div></section>
+
+<form id="composer" class="composer"><button id="jump-latest" class="jump-latest" type="button" aria-label="Jump to latest message" title="Jump to latest message" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button><section id="approvals" aria-label="Approvals"></section><p id="error" role="alert" hidden></p><div class="dock"><button id="rounds" title="Permissions and implementation rounds" type="button">Settings</button><button id="handoff" type="button" hidden>Continue with Codex</button><button id="review" title="Review this checkout with the selected Bedrock model" type="button" hidden>Request review</button><button id="resume" type="button" hidden>Resume</button><details id="activity"><summary id="activity-label">Team activity</summary><div id="members"></div></details>
+<details id="usage-panel" class="usage-panel"><summary id="usage-summary">Usage · GPT spend, AGY quota, Kiro credits</summary><div class="usage-body"><button id="refresh-team-usage" type="button">Refresh usage</button><div id="team-usage" class="usage-grid"></div></div></details>
+</div><div id="pending" class="pending" aria-label="Attached files"></div><div class="composer-row"><button id="attach" type="button" aria-label="Attach images or files">＋</button><input id="files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md,.json,.csv,.yaml,.yml" hidden><label class="sr-only" for="prompt">Message AGY</label><textarea id="prompt" rows="1" maxlength="20000" placeholder="Message AGY…"></textarea><button id="send" type="submit" aria-label="Send message" disabled>↑</button><button id="stop" type="button" hidden>Stop</button></div><p id="hint">Images: paste or attach · Enter to send · Shift+Enter for a new line</p></form>
+</main><dialog id="inspection" aria-labelledby="inspection-title"><header><h2 id="inspection-title"></h2><button id="inspection-latest" type="button">Latest ↓</button><button id="dismiss" type="button" autofocus>Close</button></header><div id="inspection-body" tabindex="0"></div></dialog></body></html>

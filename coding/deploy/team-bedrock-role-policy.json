@@ -1,0 +1,59 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeOpenAIGpt",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/openai.gpt-*",
+        "arn:aws:bedrock:us-west-2:251528148131:inference-profile/global.openai.gpt-*",
+        "arn:aws:bedrock:us-west-2:251528148131:inference-profile/us.openai.gpt-*",
+        "arn:aws:bedrock:us-west-2:251528148131:project/default"
+      ]
+    },
+    {
+      "Sid": "ManageRuntimeResponses",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:GetInvoke",
+        "bedrock:CancelInvoke",
+        "bedrock:DeleteInvoke"
+      ],
+      "Resource": "arn:aws:bedrock:us-west-2:251528148131:project/default"
+    },
+    {
+      "Sid": "DiscoverModels",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:ListFoundationModels",
+        "bedrock:ListInferenceProfiles"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadSelectedModels",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:GetFoundationModel"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/openai.gpt-*"
+      ]
+    },
+    {
+      "Sid": "ReadSelectedProfiles",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:GetInferenceProfile"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:us-west-2:251528148131:inference-profile/global.openai.gpt-*",
+        "arn:aws:bedrock:us-west-2:251528148131:inference-profile/us.openai.gpt-*"
+      ]
+    }
+  ]
+}

@@ -306,6 +306,7 @@ String _short(Object? v, [int max = 600]) {
 /// their readable text; anything that looks like raw model thinking is never shown.
 List<TranscriptItem> buildTranscript(Iterable<CodingEvent> events) {
   final out = <TranscriptItem>[];
+  final tools = <(String?,String),int>{};
   for (final e in events) {
     if (_hiddenTypes.contains(e.type) || _secretish(e.type)) continue;
     final jobId = e.jobId ?? e.field('jobId');
@@ -335,18 +336,21 @@ List<TranscriptItem> buildTranscript(Iterable<CodingEvent> events) {
         } else {
           out.add(TranscriptItem(ItemKind.assistant, t, jobId: jobId, seq: e.seq));
         }
+      case 'usage':
+        continue;
       case 'tool':
-        out.add(
-          TranscriptItem(
-            ItemKind.tool,
-            e.field('title') ?? 'Tool',
-            jobId: jobId,
-            title: e.field('title'),
-            status: e.field('status'),
-            detail: e.field('detail'),
-            seq: e.seq,
-          ),
-        );
+        final key = (jobId,e.field('id') ?? 'seq:${e.seq}');
+        final index = tools[key];
+        final old = index==null?null:out[index];
+        final item = TranscriptItem(ItemKind.tool,e.field('title') ?? old?.text ?? 'Tool',
+          jobId:jobId,title:e.field('title') ?? old?.title,status:e.field('status') ?? old?.status,
+          detail:e.field('detail') ?? old?.detail,seq:old?.seq ?? e.seq);
+        if(index==null){
+          tools[key]=out.length;
+          out.add(item);
+        } else {
+          out[index]=item;
+        }
       case 'status':
         final s = e.field('status') ?? '';
         if (s.isEmpty) continue;
@@ -391,6 +395,7 @@ class SessionState extends ChangeNotifier {
   SessionState(this._client, this.sessionId, {Session? initial, this.backoff = const [1, 2, 4, 8, 15, 30]}) : session = initial;
 
   final CodingClient _client;
+  Future<Map<String, dynamic>> voice(Map<String, dynamic> body) => _client.voice(sessionId, body);
   final String sessionId;
 
   /// Reconnect delays in seconds; the last one repeats.
@@ -408,6 +413,7 @@ class SessionState extends ChangeNotifier {
   bool revoking(String grantId) => _revoking.contains(grantId);
   final _events = <int, CodingEvent>{};
   int lastSeq = 0;
+  Map? get tokenUsage => _events.values.where((e)=>e.type=='usage' && e.map['total'] is Map).lastOrNull?.map['total'] as Map?;
   List<TranscriptItem> items = const [];
 
   Live live = Live.loading;

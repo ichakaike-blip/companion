@@ -14,6 +14,7 @@ class FakeCodingServer {
   final requests = <http.BaseRequest>[];
   final bodies = <String, List<Map<String, dynamic>>>{};
   int bootstraps = 0;
+  final teamMessages = <Map<String, dynamic>>[];
   String cookie = 'cs=abc123';
   String csrf = 'csrf-1';
 
@@ -173,6 +174,17 @@ class FakeCodingServer {
       return _json({'project': p, 'github': b['github'] == true ? {'url': 'https://github.com/ichakaike-blip/$name'} : null}, 201);
     }
     if (path == '/api/projects') return _json({'projects': projects});
+    if (path == '/api/teams/usage') {
+      final metric={'usd':0.7945539,'samples':28,'input':1964379,'output':3532,'unpriced':0};
+      return _json({'usage':[{'agent':'antigravity','account':'team@example.com','ok':true,'plan':'Antigravity','meters':[{'label':'Gemini models, weekly','usedPercent':100.0}]},{'agent':'kiro','ok':true,'plan':'KIRO POWER','meters':[{'label':'Credits this month','usedPercent':39.2,'detail':'3919.59 of 10000 credits'}]}], 'gpt':{'month':metric,'today':metric,'conversation':metric,'note':'Estimate, not the AWS invoice','unreportedJobs':0}});
+    }
+    if (path == '/api/teams/config') return _json({'agents': agents, 'profiles': {'bedrockRegion': 'us-west-2'}});
+    if (path == '/api/teams' && req.method == 'GET') return _json({'runs': const []});
+    if (path == '/api/teams' && req.method == 'POST') return _json({'run': {'id': 'team1'}}, 201);
+    if (path == '/api/teams/team1/chat') return _json({'messages': teamMessages});
+    if (path == '/api/teams/team1/messages') return _json({'run': {'id':'team1'}},202);
+    if (path == '/api/teams/team1') return _json({'run': {'id':'team1','title':'Parser','status':'working','pass':1,'max_passes':2,'detail':'AGY working'}, 'members': const []});
+    if (path == '/api/teams/team1/cancel' || path == '/api/teams/team1/resume') return _json({'run': {'id':'team1'}});
     if (path == '/api/usage') return _json({'usage': usage});
     if (path == '/api/agents') return _json({'agents': agents});
     if (path == '/api/results') {

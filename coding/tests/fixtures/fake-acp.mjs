@@ -47,6 +47,7 @@ async function handle(m) {
       const sid = p.sessionId;
       // A prompt that arrives while SLEEP runs is a steer: the running turn ends, this one continues the work.
       if (sleeping) {
+        if(text === 'REJECT_STEER') return send({id:m.id,error:{code:-32000,message:'Steering rejected by test agent'}});
         steerText = text;
         while (sleeping) await new Promise((r) => setTimeout(r, 20));
         update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered: ${text}` } });

@@ -75,6 +75,19 @@ describe('attachments', () => {
 });
 
 describe('steering', () => {
+  it('reports a rejected ACP steering request immediately instead of silently waiting',async()=>{
+    const s=await newSession({project:'alpha',agent:'antigravity'});
+    const j=(await post(s.id,{prompt:'SLEEP'})).body.job;
+    await waitFor(()=>status(j.id)==='running'&&h.store.getSession(s.id)?.agent_session_id);
+    await new Promise((r)=>setTimeout(r,300));
+    const rejected=await post(s.id,{prompt:'REJECT_STEER',steer:true});
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error).toContain('not delivered');
+    expect(h.store.eventsAfter(s.id,0).some(e=>e.type==='user'&&e.data.includes('REJECT_STEER'))).toBe(false);
+    expect(status(j.id)).toBe('running');
+    await h.call('POST',`/api/jobs/${j.id}/cancel`,{body:{}});await finished(j.id);
+  });
+
   it('codex: a message sent while it works is added to the running turn', async () => {
     const s = await newSession({ project: 'beta', agent: 'codex' });
     const j = (await post(s.id, { prompt: 'SLEEP' })).body.job;

@@ -14,8 +14,11 @@ import { Results } from '../src/results.js';
 import { AcpAdapter } from '../src/agents/acp.js';
 import { CodexAdapter } from '../src/agents/codex.js';
 import { createApp, listen } from '../src/server.js';
+import type {TeamUsageReader} from '../src/team-usage.js';
 import type { Identify } from '../src/auth.js';
 import type { ModelCatalog } from '../src/agents/models.js';
+import { Teams } from '../src/teams.js';
+import type { TeamProfiles } from '../src/team-profile.js';
 import { Delegations } from '../src/delegate.js';
 
 export const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
@@ -44,6 +47,7 @@ export interface Harness {
   cfg: Config;
   store: Store;
   runner: JobRunner;
+  teams?: Teams;
   server: Server;
   port: number;
   call: (method: string, path: string, opts?: { body?: unknown; headers?: Record<string, string>; login?: string | null; raw?: boolean }) => Promise<{ status: number; headers: Record<string, any>; body: any; text: string }>;
@@ -54,7 +58,7 @@ export interface Harness {
 }
 
 /** `root` reopens an earlier harness's state (a service restart); otherwise a fresh one is created. */
-export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: number; root?: string } = {}): Promise<Harness> {
+export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: boolean; maxJobs?: number; approvalTimeoutMs?: number; root?: string } = {}): Promise<Harness> {
   const fresh = !opts.root;
   const root = opts.root ?? mkdtempSync(join(tmpdir(), 'coding-test-'));
   const projectsRoot = join(root, 'projects');
@@ -95,7 +99,10 @@ export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: 
   };
   const assertCwd = (c: string) => projects.assertCwd(c);
   let delegations: Delegations | null = null;
+  let teams: Teams | undefined;
   const runner = new JobRunner(store, adapters, {
+    actionAllowed: (s, k, command) => teams?.actionAllowed(s, k, command) ?? true,
+    waitForAction: (s,k,command,signal) => teams?.waitForAction(s,k,command,signal) ?? Promise.resolve(true),
     maxJobs: cfg.maxJobs,
     agentPath: cfg.agentPath,
     emulatorLock: cfg.emulatorLock,
@@ -110,19 +117,21 @@ export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: 
   const catalog = {
     get: async (a: keyof typeof models) => ({ available: true, models: models[a].map((id) => ({ id, name: id })), defaultModel: models[a][0], fetchedAt: Date.now() }),
   } as unknown as ModelCatalog;
+  if (opts.teams) teams = new Teams(store, runner, { get: (a) => catalog.get(a), runtime: () => ({}), description: { agyDataDir: root, agyGeminiDir: root, bedrockRegion: 'us-west-2', bedrockProfile: null } } satisfies TeamProfiles);
   // The real tool server (TypeScript source run with node's type stripping) calling back to this test server.
   const baseUrl = { v: '' };
   delegations = new Delegations(store, () => runner, catalog, {
     get baseUrl() {
       return baseUrl.v;
     },
+    teams,
     nodePath: process.execPath,
     scriptPath: join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'mcp-delegate.ts'),
   } as { baseUrl: string; nodePath: string; scriptPath: string });
   const publicDir = join(root, 'public');
   mkdirSync(publicDir, { recursive: true });
   writeFileSync(join(publicDir, 'index.html'), '<!doctype html><title>Companion Coding</title>');
-  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [], delegations });
+  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [], delegations, teams, teamUsage:opts.teamUsage });
   runner.reconcile();
   const server = await listen(app, 'loopback', '127.0.0.1', 0);
   const port = (server.address() as { port: number }).port;
@@ -130,6 +139,7 @@ export async function makeHarness(opts: { maxJobs?: number; approvalTimeoutMs?: 
 
   const h: Harness = {
     root,
+    teams,
     cfg,
     store,
     runner,

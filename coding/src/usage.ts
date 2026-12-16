@@ -22,7 +22,7 @@ export interface AgentUsage {
   checkedAt: string;
 }
 const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
-function run(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, ms = 30_000): Promise<string> {
+export function usageCommand(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, ms = 30_000): Promise<string> {
   return new Promise((res, rej) => {
     execFile(cmd, args, { cwd, env, timeout: ms, maxBuffer: 2 * 1024 * 1024 }, (e, out, err) => (e && !out ? rej(new Error(String(err || e.message).split('\n')[0])) : res(String(out).replace(ANSI, ''))));
   });
@@ -91,8 +91,8 @@ export class UsageReader {
       }
     };
     return Promise.all([
-      safe('kiro', async () => parseKiro(await run('kiro-cli', ['chat', '--no-interactive', '/usage'], this.opts.scratchDir, env))),
-      safe('antigravity', async () => parseAgy(await run('agy', ['-p', '/usage', '--output-format', 'json'], this.opts.scratchDir, env))),
+      safe('kiro', async () => parseKiro(await usageCommand('kiro-cli', ['chat', '--no-interactive', '/usage'], this.opts.scratchDir, env))),
+      safe('antigravity', async () => parseAgy(await usageCommand('agy', ['-p', '/usage', '--output-format', 'json'], this.opts.scratchDir, env))),
       safe('codex', async () => {
         const peer = new RpcPeer('codex', ['app-server'], { cwd: this.opts.scratchDir, path: this.opts.agentPath, jsonrpcField: false });
         try {

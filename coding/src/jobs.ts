@@ -7,6 +7,11 @@ import { clip, redact, redactDeep } from './sanitize.js';
 import { actionScope, type ActionScope, type ScopeItem } from './grants.js';
 
 export interface RunnerOptions {
+  beforeStart?: (s:SessionRow)=>Promise<void>;
+  canStart?: (s: SessionRow, running: SessionRow[]) => boolean;
+  actionAllowed?: (s: SessionRow, kind: string, command?: string | null) => boolean;
+  waitForAction?: (s: SessionRow, kind: string, command: string | null | undefined, signal: AbortSignal) => Promise<boolean>;
+  runtimeFor?: (s: SessionRow) => TurnContext['runtime'];
   maxJobs: number;
   agentPath: string;
   emulatorLock: string;
@@ -106,14 +111,14 @@ export class JobRunner {
    * Queues a turn. `prompt` is what the agent gets; `shown` (default: prompt) is what the transcript shows, and
    * `files` are the attachments (saved in the checkout) listed under the message.
    */
-  enqueue(session: SessionRow, prompt: string, needsEmulator: boolean, opts: { shown?: string; files?: AttachedFile[]; delegated?: boolean; first?: boolean } = {}): JobRow {
+  enqueue(session: SessionRow, prompt: string, needsEmulator: boolean, opts: { shown?: string; files?: AttachedFile[]; delegated?: boolean; first?: boolean; defer?: boolean } = {}): JobRow {
     const job = this.store.createJob(session.id, prompt, needsEmulator);
     if (opts.files?.length) this.store.setJobFiles(job.id, opts.files);
     if (opts.delegated) this.delegated.add(job.id);
     if (opts.first) this.first.add(job.id);
     this.store.addEvent(session.id, job.id, 'user', { text: opts.shown ?? prompt, ...(opts.files?.length ? { attachments: opts.files.map((f) => ({ name: f.name, kind: f.kind, path: f.path })) } : {}) });
     this.store.addEvent(session.id, job.id, 'status', { status: 'queued', jobId: job.id });
-    this.pump();
+    if (!opts.defer) this.pump();
     return this.store.getJob(job.id)!;
   }
 
@@ -358,6 +363,7 @@ export class JobRunner {
 
   private canStart(j: JobRow, s: SessionRow, startedSessions: Set<string>, editCwds: Set<string>) {
     if (startedSessions.has(s.id)) return false;
+    if (this.opts.canStart && !this.opts.canStart(s, [...this.running.values()].map((r) => this.store.getSession(r.sessionId)!).filter(Boolean))) return false;
     if (j.needs_emulator && this.emulatorHolder) return false;
     return true;
   }
@@ -432,6 +438,7 @@ export class JobRunner {
     }, this.opts.jobTimeoutMs ?? 2 * 3600_000);
     timeout.unref();
     try {
+      await this.opts.beforeStart?.(s);
       if (!adapter) throw new Error(`no adapter for ${s.agent}`);
       const cwd = this.opts.assertCwd(s.cwd);
       if (j.needs_emulator) {
@@ -442,6 +449,7 @@ export class JobRunner {
       }
       emit('status', { status: 'running', jobId: j.id });
       const ctx: TurnContext = {
+        runtime: this.opts.runtimeFor?.(s),
         sessionId: s.id,
         jobId: j.id,
         cwd,
@@ -471,6 +479,13 @@ export class JobRunner {
           else if (!flushTimer) flushTimer = setTimeout(flush, 250);
         },
         authorize: async (a: ActionRequest & { title: string; detail: string }) => {
+          if (this.opts.actionAllowed && !this.opts.actionAllowed(s, a.kind, a.command)) {
+            if (!this.opts.waitForAction) return false;
+            const id=`team-wait-${j.id}`;
+            emit('tool',{id,title:'Waiting for Kiro to finish with shared files',status:'waiting'});
+            if (!await this.opts.waitForAction(s,a.kind,a.command,ctrl.signal)) return false;
+            emit('tool',{id,title:'Shared files are available; continuing',status:'completed'});
+          }
           // The mode is read per action, so switching to or from "Approve for me" applies mid-turn.
           const v = decide(this.store.getSession(s.id)?.mode ?? s.mode, cwd, a);
           if (v.verdict === 'allow') return true;

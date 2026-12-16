@@ -22,11 +22,11 @@ export class RpcPeer {
   constructor(
     cmd: string,
     args: string[],
-    opts: { cwd: string; path: string; jsonrpcField?: boolean },
+    opts: { cwd: string; path: string; jsonrpcField?: boolean; env?: NodeJS.ProcessEnv },
   ) {
     this.jsonrpc = opts.jsonrpcField ?? true;
     // detached: own process group, so cancel can kill the agent and anything it spawned.
-    this.proc = spawn(cmd, args, { cwd: opts.cwd, env: childEnv(opts.path), stdio: ['pipe', 'pipe', 'pipe'], detached: true, shell: false });
+    this.proc = spawn(cmd, args, { cwd: opts.cwd, env: childEnv(opts.path, opts.env), stdio: ['pipe', 'pipe', 'pipe'], detached: true, shell: false });
     this.exited = new Promise((res) => this.proc.on('exit', (code, signal) => res({ code, signal })));
     this.proc.on('error', (e) => this.failAll(new Error(`could not start ${cmd}: ${e.message}`)));
     this.proc.on('exit', (code, signal) => this.failAll(new Error(`${cmd} exited (${signal ?? code})`)));

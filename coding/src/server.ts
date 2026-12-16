@@ -1,5 +1,6 @@
+import { voiceHandler } from './voice.js';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
-import { createReadStream, readFileSync, statSync, existsSync } from 'node:fs';
+import { createReadStream, readFileSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { join, resolve, extname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Config } from './config.js';
@@ -13,7 +14,10 @@ import { ModelCatalog, MODEL_ID } from './agents/models.js';
 import { SessionStore, csrfMatches, parseCookies, type Identify, type Identity } from './auth.js';
 import { clip, redact } from './sanitize.js';
 import type { Delegations } from './delegate.js';
+import type { TeamUsageReader } from './team-usage.js';
+import type { Teams } from './teams.js';
 import type { UsageReader } from './usage.js';
+import { hashToken } from './notify.js';
 import { parseAttachments, saveAttachments, describeAttachments, MESSAGE_BODY_LIMIT } from './uploads.js';
 
 export type Listener = 'loopback' | 'tailnet';
@@ -34,6 +38,8 @@ export interface Deps {
   /** "Ask another agent" tool backend (loopback only, per-job token). */
   delegations?: Delegations;
   usage?: UsageReader;
+  teams?: Teams;
+  teamUsage?: TeamUsageReader;
 }
 
 const AGENTS: Array<{ id: AgentId; name: string; permissions: string }> = [
@@ -55,7 +61,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
@@ -106,6 +112,7 @@ export function createApp(d: Deps) {
   const sessions = new SessionStore(store.db);
   let projectCache: { at: number; list: unknown[] } | null = null;
 
+  const voice = voiceHandler();
   const sessionView = (s: SessionRow) => {
     const jobs = store.jobsForSession(s.id);
     const last = jobs[jobs.length - 1];
@@ -178,6 +185,7 @@ export function createApp(d: Deps) {
     const method = req.method ?? 'GET';
 
     if (path === '/health') return send(res, 200, { ok: true });
+    if (path === '/health/features') return send(res, 200, { teamChat: Boolean(d.teams), teamChatVersion: 1 });
 
     // Loopback tool-server calls have their own checks (loopback socket, no Serve headers, running job token).
     if (path.startsWith('/internal/')) return internal(req, res, method, path, url, listener);
@@ -191,6 +199,15 @@ export function createApp(d: Deps) {
     if (!ident) return send(res, 401, { error: 'not reached through Tailscale' });
     const owner = await d.owner();
     if (ident.login.toLowerCase() !== owner.toLowerCase()) return send(res, 403, { error: 'this coding service only accepts its owner' });
+
+    // Approve/Deny buttons in phone notifications. A background HTTP request from the ntfy app has no cookie or CSRF
+    // token, so this route is authenticated by the owner's Tailscale identity (checked above) plus a one-time token
+    // minted for that one approval. It sits before the cookie check on purpose and is the only route that does.
+    const notifyMatch = /^\/api\/notify\/approvals\/([0-9a-f-]{36})\/(approve|deny)$/.exec(path);
+    if (notifyMatch) {
+      if (method !== 'POST') return send(res, 405, { error: 'POST only' });
+      return notifyDecision(req, res, notifyMatch[1]!, notifyMatch[2] as 'approve' | 'deny', ident);
+    }
 
     const secure = listener === 'loopback'; // Serve terminates HTTPS; the tailnet listener is plain HTTP over WireGuard
     const cookieName = secure ? '__Host-cc' : 'cc';
@@ -213,7 +230,7 @@ export function createApp(d: Deps) {
       return send(
         res,
         200,
-        { user: { login: ident.login, name: ident.name }, csrf: auth.csrf, projects: projectsOut, agents: agentsOut, sessions: store.listSessions().map(sessionView), prefs, via: ident.via, maxJobs: cfg.maxJobs },
+        { user: { login: ident.login, name: ident.name }, csrf: auth.csrf, projects: projectsOut, agents: agentsOut, sessions: (d.teams?.individualSessions() ?? store.listSessions()).map(sessionView), prefs, via: ident.via, maxJobs: cfg.maxJobs },
         headers,
       );
     }
@@ -232,6 +249,21 @@ export function createApp(d: Deps) {
       if (!csrfMatches(auth.csrf, req.headers['x-csrf-token'])) return send(res, 403, { error: 'bad or missing CSRF token' });
     }
     return route(req, res, method, path, url, ident);
+  }
+
+  function notifyDecision(req: IncomingMessage, res: ServerResponse, approvalId: string, decision: 'approve' | 'deny', ident: Identity) {
+    // The ntfy app is not a browser: no Origin and no cross-site fetch metadata. Refuse anything that looks like one.
+    if (req.headers.origin !== undefined || req.headers['sec-fetch-site'] === 'cross-site') return send(res, 403, { error: 'not a notification action' });
+    const token = req.headers['x-notify-token'];
+    if (typeof token !== 'string' || token.length < 20 || token.length > 100) return send(res, 403, { error: 'missing or invalid notification token' });
+    const a = store.getApproval(approvalId);
+    if (!a) return send(res, 404, { error: 'unknown approval' });
+    if (a.status !== 'pending') return send(res, 409, { error: `already ${a.status}` });
+    // Burn the token first: even if the decision below fails, the token cannot be used again.
+    if (!store.consumeNotifyToken(approvalId, hashToken(token))) return send(res, 403, { error: 'missing or invalid notification token' });
+    const err = runner.decide(approvalId, null, decision, ident.login);
+    if (err) return send(res, /unknown/.test(err) ? 404 : 409, { error: err });
+    return send(res, 200, { ok: true, decision });
   }
 
   /**
@@ -255,8 +287,102 @@ export function createApp(d: Deps) {
   }
   async function route(req: IncomingMessage, res: ServerResponse, method: string, path: string, url: URL, ident: Identity) {
     const seg = path.split('/').slice(2); // ['sessions', id, ...]
-    const R = `${method} /${seg.map((s, i) => (i === 1 && seg.length > 1 ? ':id' : s)).join('/')}`;
+    const R = `${method} /${seg.map((s, i) => (i === 1 && seg.length > 1 && !(seg[0] === 'teams' && ['config','usage'].includes(s)) ? ':id' : s)).join('/')}`;
     switch (R) {
+      case 'GET /teams/usage':
+        if (!d.teamUsage) throw new HttpError(503,'Team usage will be available after the backend update');
+        if (url.searchParams.has('team')) d.teams?.get(url.searchParams.get('team')!);
+        return send(res,200,await d.teamUsage.get(url.searchParams.get('fresh')==='1',url.searchParams.get('team')??undefined));
+      case 'GET /teams/config':
+        if (!d.teams) throw new HttpError(503, 'Team workflow is unavailable');
+        return send(res, 200, await d.teams.available());
+      case 'GET /teams':
+        return send(res, 200, { runs: d.teams?.list() ?? [] });
+      case 'POST /teams': {
+        if (!d.teams) throw new HttpError(503, 'Team workflow is unavailable');
+        const b = await readJson(req, MESSAGE_BODY_LIMIT);
+        const files = parseAttachments(b.attachments);
+        if (cfg.maxJobs < 2) throw new HttpError(409, 'Team workflow needs CODING_MAX_JOBS of at least 2');
+        const project = projects.get(b.project);
+        if ((typeof b.prompt !== 'string' || !b.prompt.trim()) && !files.length) throw new HttpError(400, 'Describe the team task or attach an image');
+        b.prompt = typeof b.prompt === 'string' ? b.prompt : '';
+        if (b.prompt.length > 20000) throw new HttpError(413, 'Task too long');
+        const mode = b.mode === undefined ? 'edits' : parseMode(b.mode);
+        if (!Number.isInteger(b.max_passes ?? 2) || (b.max_passes ?? 2) < 1 || (b.max_passes ?? 2) > 5) throw new HttpError(400, 'max_passes must be 1 to 5');
+        await d.teams.validateModels(b);
+        await d.teamUsage?.assertAgyAvailable();
+        let cwd = project.path; let branch: string | null = null; let base: string | null = null;
+        if (b.worktree !== false) {
+          const wt = await createWorktree(project, projects.worktreeRoot(), randomBytes(4).toString('hex'));
+          cwd = wt.path; branch = wt.branch; base = wt.base;
+        }
+        const saved = await saveAttachments(projects.assertCwd(cwd), files);
+        const attached = saved.map((f) => ({ name:f.name,kind:f.kind,mime:f.mime,path:f.path,abs:f.abs,textPath:f.textPath }));
+        const shown = b.prompt.trim() || 'Have a look at this image';
+        const run = d.teams.create({project:project.id, title:clip(typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.prompt.trim() || files[0]?.name || 'AGY chat',120), prompt:shown + describeAttachments(saved), cwd, branch, base, mode, agy_model:b.agy_model,kiro_model:b.kiro_model,codex_model:b.codex_model,max_passes:b.max_passes ?? 2}, {chat:b.chat===true,files:attached,shown});
+        return send(res,201,{run});
+      }
+      case 'GET /teams/:id':
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        return send(res,200,d.teams.view(seg[1]!));
+      case 'GET /teams/:id/chat':
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        return send(res,200,d.teams.chat(seg[1]!));
+      case 'GET /teams/:id/image': {
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        const run=d.teams.get(seg[1]!);
+        const file=url.searchParams.get('path') ?? '';
+        const mime=d.teams.uploadedImage(run.id,file);
+        if (!mime) throw new HttpError(404,'Unknown chat image');
+        const cwd=projects.assertCwd(run.cwd);
+        const abs=realpathSync(resolve(cwd,file));
+        if (!isInside(cwd,abs) || !statSync(abs).isFile()) throw new HttpError(404,'Unknown chat image');
+        res.writeHead(200,{...SECURITY_HEADERS,'Content-Type':mime,'Cache-Control':'private, no-store'});
+        return createReadStream(abs).pipe(res);
+      }
+      case 'POST /teams/:id/messages': {
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        const run=d.teams.get(seg[1]!);
+        const b=await readJson(req,MESSAGE_BODY_LIMIT);
+        const text=typeof b.prompt==='string' ? b.prompt.trim() : '';
+        const files=parseAttachments(b.attachments);
+        if (!text && !files.length) throw new HttpError(400,'Write a message or attach an image');
+        if (text.length>20000) throw new HttpError(413,'Message too long');
+        const status=!files.length && d.teams.statusQuestion(run.id,text);
+        if(status)return send(res,200,status);
+        await d.teamUsage?.assertAgyAvailable();
+        const saved=await saveAttachments(projects.assertCwd(run.cwd),files);
+        const shown=text || 'Have a look at this image';
+        const attached=saved.map((f)=>({name:f.name,kind:f.kind,mime:f.mime,path:f.path,abs:f.abs,textPath:f.textPath}));
+        return send(res,202,await d.teams.message(run.id,shown+describeAttachments(saved),shown,attached));
+      }
+      case 'POST /teams/:id/settings': {
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        const b = await readJson(req);
+        const updates = {
+          ...(b.mode !== undefined ? {mode:parseMode(b.mode)} : {}),
+          ...(b.max_passes !== undefined ? {max_passes:b.max_passes} : {}),
+          ...(b.agy_model !== undefined ? {agy_model:b.agy_model} : {}),
+          ...(b.kiro_model !== undefined ? {kiro_model:b.kiro_model} : {}),
+          ...(b.codex_model !== undefined ? {codex_model:b.codex_model} : {}),
+        };
+        return send(res,200,{run:await d.teams.configure(seg[1]!,updates,ident.login)});
+      }
+      case 'POST /teams/:id/handoff': {
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        const b=await readJson(req);
+        return send(res,202,{run:d.teams.handoff(seg[1]!,b.lead)});
+      }
+      case 'POST /teams/:id/review':
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        await readJson(req);
+        return send(res,202,{run:d.teams.review(seg[1]!)});
+      case 'POST /teams/:id/cancel':
+      case 'POST /teams/:id/resume': {
+        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
+        await readJson(req);
+        return send(res,200,{run:seg[2] === 'cancel' ? d.teams.cancel(seg[1]!) : d.teams.resume(seg[1]!)});
+      }
       case 'GET /projects':
         projectCache = null;
         return send(res, 200, { projects: await projectList() });
@@ -271,7 +397,7 @@ export function createApp(d: Deps) {
       case 'GET /agents':
         return send(res, 200, { agents: await agentList() });
       case 'GET /sessions':
-        return send(res, 200, { sessions: store.listSessions().map(sessionView) });
+        return send(res, 200, { sessions: (d.teams?.individualSessions() ?? store.listSessions()).map(sessionView) });
       case 'POST /sessions': {
         const b = await readJson(req);
         const project = projects.get(b.project);
@@ -310,8 +436,13 @@ export function createApp(d: Deps) {
           grants: store.listGrants(s.id).map(grantView),
         });
       }
+      case 'POST /sessions/:id/voice': {
+        const s = getSessionOr404(seg[1]!);
+        return send(res, 200, await voice(s.id, await readJson(req, 90000)));
+      }
       case 'POST /sessions/:id/messages': {
         const s = getSessionOr404(seg[1]!);
+        if (d.teams?.forSession(s.id)) throw new HttpError(409, 'Use the Team screen to stop or resume this run');
         const b = await readJson(req, MESSAGE_BODY_LIMIT);
         const text = typeof b.prompt === 'string' ? b.prompt : '';
         const files = parseAttachments(b.attachments);
@@ -337,6 +468,7 @@ export function createApp(d: Deps) {
         // "Ask", "Allow edits" or "Approve for me"; applies from the next action, also mid-turn.
         const s = getSessionOr404(seg[1]!);
         const b = await readJson(req);
+        if (d.teams?.forSession(s.id)) throw new HttpError(409, 'Change permissions in Team settings');
         const err = runner.setMode(s.id, parseMode(b.mode), ident.login);
         if (err) throw new HttpError(err === 'unknown session' ? 404 : 409, err);
         let prev: Record<string, unknown> = {};
@@ -388,6 +520,7 @@ export function createApp(d: Deps) {
       case 'POST /sessions/:id/terminal': {
         const s = getSessionOr404(seg[1]!);
         const b = await readJson(req);
+        if (d.teams?.forSession(s.id)) throw new HttpError(409, 'Team sessions do not accept separate terminal commands');
         const a = terminal.submit(s, b.command);
         return send(res, 202, { approval: runner.view(a) });
       }

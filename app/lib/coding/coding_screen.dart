@@ -11,6 +11,7 @@ import 'endpoint_sheet.dart';
 import 'models.dart';
 import 'results_screen.dart';
 import 'session_screen.dart';
+import 'team_screen.dart';
 
 /// The Coding tab: connection status, project/agent/model picker, new session, results and session history.
 class CodingScreen extends StatefulWidget {
@@ -142,10 +143,23 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
           ),
           const SizedBox(height: 16),
           _status(),
-          if (connected) ...[const SizedBox(height: Space.gap), _newSession(), const SizedBox(height: Space.gap), _resultsCard(), const SizedBox(height: Space.gap), _usageCard(), ..._history()],
+          if (connected) ...[const SizedBox(height: Space.gap), _teamCard(), const SizedBox(height: Space.gap), _newSession(), const SizedBox(height: Space.gap), _resultsCard(), ..._history(), const SizedBox(height: Space.gap), _usageCard()],
         ],
       );
     },
+  );
+
+  Widget _teamCard() => SurfaceCard(
+    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => TeamScreen(controller: c))),
+    child: const Row(children:[
+      Icon(Icons.groups_outlined,color:Color(0xff146957)),
+      SizedBox(width:12),
+      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('Team',style:TextStyle(fontSize:18,fontWeight:FontWeight.w600)),
+        Text('AGY · Kiro · Codex'),
+      ])),
+      Icon(Icons.chevron_right),
+    ]),
   );
 
   Widget _status() {
@@ -174,7 +188,7 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
     final a = c.agent;
     final p = c.project;
     final ready = p != null && a != null && a.available && c.modelId != null;
-    return HeroCard(
+    return SurfaceCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

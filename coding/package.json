@@ -19,6 +19,7 @@
     "vitest": "^5.1.1"
   },
   "dependencies": {
+    "@aws-sdk/client-transcribe-streaming": "^3.1191.0",
     "unpdf": "^2.2.1"
   }
 }

@@ -178,40 +178,7 @@
   /* -------------------------------------------------------------------------
    * Pure DOM Helpers (safe node construction only)
    * ------------------------------------------------------------------------- */
-  function el(tag, attrs, children) {
-    const node = document.createElement(tag);
-    if (attrs) {
-      for (const [k, v] of Object.entries(attrs)) {
-        if (v === undefined || v === null || v === false) continue;
-        if (k === 'className') node.className = String(v);
-        else if (k === 'text') node.textContent = String(v);
-        else if (k === 'dataset' && typeof v === 'object') {
-          for (const [dk, dv] of Object.entries(v)) {
-            if (dv !== undefined && dv !== null) node.dataset[dk] = String(dv);
-          }
-        } else if (k.startsWith('on') && typeof v === 'function') {
-          node.addEventListener(k.slice(2).toLowerCase(), v);
-        } else if (v === true) {
-          node.setAttribute(k, '');
-        } else {
-          node.setAttribute(k, String(v));
-        }
-      }
-    }
-    if (children !== undefined && children !== null) {
-      const list = Array.isArray(children) ? children : [children];
-      for (const child of list) {
-        if (child === undefined || child === null || child === false) continue;
-        if (typeof child === 'string' || typeof child === 'number') {
-          node.appendChild(document.createTextNode(String(child)));
-        } else {
-          node.appendChild(child);
-        }
-      }
-    }
-    return node;
-  }
-
+  const el = window.replyElement;
   function clear(node) {
     while (node.firstChild) node.removeChild(node.firstChild);
   }
@@ -293,145 +260,7 @@
     return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   }
 
-  /* -------------------------------------------------------------------------
-   * Safe Pure-DOM Markdown Renderer
-   * ------------------------------------------------------------------------- */
-  function renderInlineTokens(text, parent) {
-    const regex = /(\*\*([^*]+)\*\*|__([^_]+)__|`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|(?<![*\w])\*([^*\n]+)\*(?!\*))/g;
-    let last = 0;
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-      if (match.index > last) {
-        parent.appendChild(document.createTextNode(text.slice(last, match.index)));
-      }
-      if (match[2] !== undefined || match[3] !== undefined) {
-        parent.appendChild(el('strong', { text: match[2] ?? match[3] }));
-      } else if (match[4] !== undefined) {
-        parent.appendChild(el('code', { className: 'md-inline-code', text: match[4] }));
-      } else if (match[5] !== undefined && match[6] !== undefined) {
-        if (isSafeHref(match[6])) {
-          parent.appendChild(
-            el('a', {
-              className: 'md-link',
-              href: match[6],
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              text: match[5],
-            })
-          );
-        } else {
-          parent.appendChild(document.createTextNode(match[5]));
-        }
-      } else if (match[7] !== undefined) {
-        parent.appendChild(el('em', { text: match[7] }));
-      }
-      last = match.index + match[0].length;
-    }
-    if (last < text.length) {
-      parent.appendChild(document.createTextNode(text.slice(last)));
-    }
-  }
-
-  function renderMarkdown(rawText) {
-    const container = el('div', { className: 'md-content' });
-    const text = String(rawText ?? '').replace(/\r\n?/g, '\n');
-    const lines = text.split('\n');
-    let i = 0;
-
-    while (i < lines.length) {
-      const line = lines[i];
-
-      // Fenced code block
-      const fence = line.match(/^```([A-Za-z0-9_+-]*)\s*$/);
-      if (fence) {
-        const lang = fence[1] || 'code';
-        const codeLines = [];
-        i += 1;
-        while (i < lines.length && !lines[i].startsWith('```')) {
-          codeLines.push(lines[i]);
-          i += 1;
-        }
-        if (i < lines.length) i += 1; // skip closing fence
-        const codeText = codeLines.join('\n');
-        const copyBtn = el('button', {
-          type: 'button',
-          className: 'code-copy-btn',
-          text: 'Copy',
-          onClick: () => copyText(codeText, 'Code copied'),
-        });
-        container.appendChild(
-          el('div', { className: 'code-block-wrap' }, [
-            el('div', { className: 'code-block-header' }, [el('span', { text: lang }), copyBtn]),
-            el('pre', { className: 'code-block-pre' }, [el('code', { text: codeText })]),
-          ])
-        );
-        continue;
-      }
-
-      if (!line.trim()) {
-        i += 1;
-        continue;
-      }
-
-      // Headings
-      const heading = line.match(/^#{1,6}\s+(.*)$/);
-      if (heading) {
-        const h = el('h4');
-        renderInlineTokens(heading[1], h);
-        container.appendChild(h);
-        i += 1;
-        continue;
-      }
-
-      // Bullet list
-      if (/^\s*[-*•]\s+/.test(line)) {
-        const ul = el('ul');
-        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
-          const li = el('li');
-          renderInlineTokens(lines[i].replace(/^\s*[-*•]\s+/, ''), li);
-          ul.appendChild(li);
-          i += 1;
-        }
-        container.appendChild(ul);
-        continue;
-      }
-
-      // Numbered list
-      if (/^\s*\d+[.)]\s+/.test(line)) {
-        const ol = el('ol');
-        while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
-          const li = el('li');
-          renderInlineTokens(lines[i].replace(/^\s*\d+[.)]\s+/, ''), li);
-          ol.appendChild(li);
-          i += 1;
-        }
-        container.appendChild(ol);
-        continue;
-      }
-
-      // Paragraph (join adjacent normal lines)
-      const pLines = [];
-      while (
-        i < lines.length &&
-        lines[i].trim() &&
-        !lines[i].startsWith('```') &&
-        !/^#{1,6}\s+/.test(lines[i]) &&
-        !/^\s*[-*•]\s+/.test(lines[i]) &&
-        !/^\s*\d+[.)]\s+/.test(lines[i])
-      ) {
-        pLines.push(lines[i]);
-        i += 1;
-      }
-      const p = el('p');
-      pLines.forEach((pl, idx) => {
-        if (idx > 0) p.appendChild(document.createElement('br'));
-        renderInlineTokens(pl, p);
-      });
-      container.appendChild(p);
-    }
-
-    return container;
-  }
+  const renderMarkdown = window.makeReplyRenderer(el, copyText);
 
   /* -------------------------------------------------------------------------
    * API Client (Same-origin cookie + in-memory CSRF token)
@@ -817,7 +646,133 @@
     }
   }
 
+  const drafts=new Map();
+  const mic = $('voice-mic');
+  const review = $('voice-review');
+  const status = $('voice-status');
+  const preview = $('voice-preview');
+  const stopVoice = $('voice-stop');
+  let recording;
+  function release(r) {
+    clearTimeout(r.timer);
+    r.stream?.getTracks().forEach(track => track.stop());
+    if (r.context && r.context.state !== 'closed') void r.context.close();
+  }
+  function cancelVoice() {
+    const r = recording;
+    recording = null;
+    review.close();
+    if (!r) return;
+    release(r);
+    if (r.id && !r.result) r.call('cancel').catch(() => {});
+  }
+  function failVoice(r, error) {
+    if (recording !== r) return;
+    cancelVoice();
+    showToast(error.message || 'Could not record audio.');
+  }
+  review.oncancel = cancelVoice;
+  $('voice-cancel').onclick = cancelVoice;
+  window.addEventListener('pagehide', cancelVoice);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && recording && !recording.result) cancelVoice();
+  });
+  function insertVoice(r) {
+    const input = dom.promptInput;
+    const prior = input.value;
+    const prefix = prior ? prior + '\n' : '';
+    if (r.session === state.activeSessionId && r.result.transcript.trim()) {
+      input.value = prefix + r.result.transcript.trim();
+      input.dispatchEvent(new Event('input'));
+    }
+    cancelVoice();
+    input.focus();
+  }
+  mic.onclick = async () => {
+    if (recording || !state.activeSessionId) return;
+    if (!navigator.mediaDevices?.getUserMedia) return showToast('Use HTTPS to enable microphone access.');
+    const r = recording = {session:state.activeSessionId, sequence:0, pending:Promise.resolve()};
+    r.call = (action, extra = {}) => apiFetch('/api/sessions/' + r.session + '/voice',
+      {method:'POST', body:{action, id:r.id, ...extra}});
+    status.textContent = 'Allow microphone access to dictate';
+    r.timer = setTimeout(() => failVoice(r, Error('Microphone or connection timed out. Try again.')), 20000);
+    preview.value = '';
+    preview.readOnly = true;
+    stopVoice.hidden = true;
+    review.showModal();
+    try {
+      r.context = new AudioContext({sampleRate:16000});
+      await r.context.resume();
+      if (recording !== r) return;
+      r.stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      if (recording !== r) return release(r);
+      await r.context.audioWorklet.addModule('/voice-worklet.js');
+      if (recording !== r) return;
+      clearTimeout(r.timer);
+      r.pending = r.call('start').then(({id}) => {
+        r.id = id;
+        if (recording !== r) return r.call('cancel');
+      }).catch(error => failVoice(r,error));
+      const node = new AudioWorkletNode(r.context, 'voice-pcm');
+      node.port.onmessage = ({data}) => {
+        if (recording !== r) return;
+        if (!data) release(r);
+        else r.lastAudio = Date.now();
+        r.pending = r.pending.then(async () => {
+          if (recording !== r) return;
+          if (data) {
+            const audio = btoa(String.fromCharCode(...new Uint8Array(data.buffer)));
+            const part = await r.call('audio', {sequence:r.sequence++, audio});
+            if (recording === r && part.text && preview.value !== part.text) {
+              preview.value = part.text;
+            }
+          } else {
+            r.result = await r.call('finish');
+            if (recording !== r) return;
+            insertVoice(r);
+          }
+          preview.scrollTop = preview.scrollHeight;
+        }).catch(error => failVoice(r, error));
+      };
+      r.context.createMediaStreamSource(r.stream).connect(node).connect(r.context.destination);
+      status.textContent = 'Listening…';
+      stopVoice.hidden = false;
+      stopVoice.onclick = () => {
+        clearTimeout(r.timer);
+        stopVoice.hidden = true;
+        status.textContent = 'Transcribing…';
+        node.port.postMessage('flush');
+      };
+      const start = r.lastAudio = Date.now();
+      r.timer = setInterval(() => {
+        const now = Date.now();
+        if (now - r.lastAudio > 6000) return failVoice(r, Error('No microphone audio. Check access and retry.'));
+        if (!r.id && now - start > 10000) return failVoice(r, Error('Voice connection timed out.'));
+        if (now - start >= 1795000) stopVoice.click();
+      }, 500);
+    } catch (error) { failVoice(r, error); }
+  };
+  document.addEventListener('keydown', event => {
+    if (event.altKey && event.code === 'KeyM' && !event.repeat) {
+      event.preventDefault();
+      if (!recording) mic.click();
+      else if (!stopVoice.hidden) stopVoice.click();
+    }
+  });
+
   async function openSession(sessionId, { keepTab = false } = {}) {
+    if(state.activeSessionId!==sessionId){
+      if (recording) cancelVoice();
+      if(state.submittingPrompt){showToast('Finishing your send. Please try again in a moment.');return;}
+      if(state.activeSessionId)drafts.set(state.activeSessionId,{text:dom.promptInput.value,files:state.pendingFiles,emulator:dom.chkNeedsEmulator.checked});
+      const draft=drafts.get(sessionId);
+      dom.promptInput.value=draft?.text??'';
+      state.pendingFiles=draft?.files??[];
+      dom.chkNeedsEmulator.checked=!!draft?.emulator;
+      renderPendingFiles();
+      autoResizeTextarea();
+      document.querySelector('.session-meter').open=false;
+    }
     closeStream();
     state.activeSessionId = sessionId;
     state.activeSession = state.sessions.find((s) => s.id === sessionId) || null;
@@ -833,9 +788,7 @@
     state.terminalError = null;
     state.terminalEventSeqs = new Set();
     state.cancellingJobId = null;
-    if (!keepTab && state.activeTab === 'results') {
-      state.activeTab = 'chat';
-    }
+    if (!keepTab) setActiveTab('chat');
 
     closeDrawer();
     renderAll();
@@ -1148,6 +1101,7 @@
 
   async function handleSendPrompt(ev) {
     ev.preventDefault();
+    await pendingFileReads;
     if (!state.activeSessionId || state.submittingPrompt) return;
     const prompt = dom.promptInput.value.trim();
     const files = state.pendingFiles.slice();
@@ -1165,7 +1119,7 @@
         method: 'POST',
         body,
       });
-      dom.promptInput.value = '';
+      if(dom.promptInput.value.trim()===prompt)dom.promptInput.value = '';
       autoResizeTextarea();
       state.pendingFiles = state.pendingFiles.filter((f) => !files.includes(f));
       renderPendingFiles();
@@ -1191,6 +1145,7 @@
     }
   }
 
+  let pendingFileReads = Promise.resolve();
   const MAX_FILE_BYTES = 10 * 1024 * 1024;
   function readAsBase64(file) {
     return new Promise((resolve, reject) => {
@@ -1203,8 +1158,24 @@
   async function handleFilesPicked() {
     const picked = Array.from(dom.fileInput.files || []);
     dom.fileInput.value = '';
+    await addPendingFiles(picked);
+  }
+  dom.promptInput.addEventListener('paste', (event) => {
+    const images = Array.from(event.clipboardData?.items || []).filter((item) => item.kind === 'file' && item.type.startsWith('image/')).map((item) => item.getAsFile()).filter(Boolean);
+    if (!images.length) return;
+    event.preventDefault();
+    const text = event.clipboardData.getData('text/plain');
+    if (text) dom.promptInput.setRangeText(text, dom.promptInput.selectionStart, dom.promptInput.selectionEnd, 'end');
+    void addPendingFiles(images);
+  });
+  function addPendingFiles(picked) {
+    const target=state.pendingFiles;
+    pendingFileReads = pendingFileReads.then(() => readPendingFiles(picked,target));
+    return pendingFileReads;
+  }
+  async function readPendingFiles(picked,target) {
     for (const f of picked) {
-      if (state.pendingFiles.length >= 6) {
+      if (target.length >= 6) {
         showToast('Up to 6 files per message.');
         break;
       }
@@ -1213,7 +1184,7 @@
         continue;
       }
       try {
-        state.pendingFiles.push({ name: f.name, mime: f.type || 'text/plain', data: await readAsBase64(f) });
+        target.push({ name: f.name || 'pasted-image.png', mime: f.type || 'text/plain', data: await readAsBase64(f) });
       } catch {
         showToast(`Couldn't read ${f.name}.`);
       }
@@ -1366,6 +1337,7 @@
       }
       showToast(decision === 'always' ? 'Approved and remembered for this session' : decision === 'approve' ? 'Approved once' : 'Denied');
       if (decision === 'always') loadApprovals();
+      if (item && state.activeTab === 'approvals' && !getPendingApprovals().length) returnToChat();
     } catch (err) {
       showBanner(err instanceof Error ? err.message : 'Could not submit approval decision.', {
         tone: 'error',
@@ -1425,6 +1397,8 @@
         if (listed) listed.mode = r.session.mode;
       }
       state.form.mode = mode;
+      if (r?.session?.mode === mode && state.activeSessionId === sessionId &&
+          state.activeTab === 'approvals' && !getPendingApprovals().length) returnToChat();
       showToast(mode === 'auto' ? 'Approve for me is on. Nothing will ask, including risky actions.' : `Mode: ${modeInfo(mode).label}.`);
       loadApprovals();
     } catch (err) {
@@ -1518,9 +1492,11 @@
     }
 
     const s = state.activeSession;
+    $('permission-link').hidden=!s;
+    if(s) $('permission-link').textContent=modeInfo(s.mode).label+' ▾';
     if (s) {
       dom.activeSessionTitle.textContent = s.title || `${s.project} session`;
-      const parts = [s.project, s.agent, s.model, modeInfo(s.mode).label.toLowerCase()];
+      const parts = [s.project, s.agent, s.model];
       if (s.worktree_branch) parts.push(`⎇ ${s.worktree_branch}`);
       dom.activeSessionMeta.textContent = parts.filter(Boolean).join(' · ');
     } else if (!state.bootstrapped && !state.bootstrapError) {
@@ -1555,7 +1531,10 @@
       return;
     }
 
-    for (const s of state.sessions) {
+    const query=$('search-sessions').value.toLowerCase().trim();
+    const matches=state.sessions.filter(s=>[s.title,s.project,s.agent,s.model].join(' ').toLowerCase().includes(query));
+    if(!matches.length)dom.sessionsList.append(el('p',{text:'No matching sessions'}));
+    for (const s of matches) {
       const isActive = s.id === state.activeSessionId;
       const item = el(
         'button',
@@ -1631,8 +1610,9 @@
 
   function buildTimelineItems() {
     const items = [];
+    const tools = new Map();
     for (const ev of state.events) {
-      if (THOUGHT_TYPES.has(ev.type)) continue;
+      if (THOUGHT_TYPES.has(ev.type) || ev.type === 'usage') continue;
       const d = ev.data || {};
 
       if (ev.type === 'assistant') {
@@ -1667,13 +1647,21 @@
       }
 
       if (ev.type === 'tool') {
-        items.push({
-          kind: 'tool',
-          title: String(d.title || 'Tool execution'),
-          status: d.status ? String(d.status) : '',
-          detail: d.detail !== undefined && d.detail !== null ? String(typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail, null, 2)) : '',
-          ts: ev.ts,
-        });
+        const key = JSON.stringify([ev.job_id, d.id ?? ev.seq]);
+        let tool = tools.get(key);
+        if (!tool) {
+          let group = items.at(-1);
+          if (group?.kind !== 'tools' || group.job !== ev.job_id) {
+            group = {kind:'tools', job:ev.job_id, key, steps:[]};
+            items.push(group);
+          }
+          tool = {};
+          group.steps.push(tool);
+          tools.set(key, tool);
+        }
+        tool.title = String(d.title || tool.title || 'Tool execution');
+        tool.status = d.status || tool.status;
+        if (d.detail) tool.detail = typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail, null, 2);
         continue;
       }
 
@@ -1699,7 +1687,7 @@
 
       if (ev.type === 'status') {
         const st = String(d.status || '');
-        if (st && (st === 'failed' || st === 'cancelled' || st === 'interrupted' || st === 'completed')) {
+        if (['failed','cancelled','interrupted'].includes(st)) {
           items.push({ kind: 'status', status: st, ts: ev.ts });
         }
         continue;
@@ -1735,7 +1723,7 @@
         safeCopy.text ||
         safeCopy.summary ||
         safeCopy.title ||
-        (Object.keys(safeCopy).length ? JSON.stringify(safeCopy) : '');
+        '';
       if (readable) {
         items.push({ kind: 'unknown', type: ev.type, text: String(readable), ts: ev.ts });
       }
@@ -1744,6 +1732,11 @@
   }
 
   function renderChatTimeline() {
+    const expanded = new Set([...dom.chatTimeline.querySelectorAll('details[open]')].map(d=>d.dataset.key));
+    const tokens = state.events.findLast(e=>e.type==='usage' && e.data?.total)?.data.total;
+    $('session-usage').textContent = tokens ? 'Usage · ' + Number(tokens.totalTokens).toLocaleString() + ' tokens' : 'Usage';
+    $('session-breakdown').textContent = tokens ? ['inputTokens','cachedInputTokens','outputTokens'].map((k,i)=>Number(tokens[k]??0).toLocaleString()+' '+['input','cached','output'][i]).join(' · ') : '';
+
     clear(dom.chatTimeline);
 
     if (!state.bootstrapped && !state.bootstrapError) {
@@ -1828,22 +1821,30 @@
       } else if (item.kind === 'assistant') {
         dom.chatTimeline.appendChild(
           el('div', { className: 'msg-row msg-assistant' }, [
-            el('div', { className: 'msg-bubble' }, [renderMarkdown(item.text)]),
-            item.ts ? el('span', { className: 'msg-time', text: formatShortTime(item.ts) }) : null,
+            el('div', { className: 'msg-bubble' }, [
+              el('div',{className:'reply-byline'},[
+                {codex:'Codex',antigravity:'AGY',kiro:'Kiro'}[state.activeSession.agent]||'Assistant',
+                item.ts?el('time',{text:formatShortTime(item.ts)}):null,
+                el('button',{type:'button',className:'reply-copy',text:'Copy',onClick:()=>copyText(item.text,'Reply copied')})
+              ]),
+              renderMarkdown(item.text)
+            ]),
           ])
         );
-      } else if (item.kind === 'tool') {
-        const details = el('details', { className: 'tool-card' }, [
-          el('summary', { className: 'tool-summary' }, [
-            el('span', { className: 'tool-title-wrap' }, [
-              el('span', { className: 'tool-dot', 'aria-hidden': 'true' }),
-              el('span', { className: 'tool-title', text: item.title }),
-            ]),
-            item.status ? el('span', { className: 'tool-status-pill', text: item.status }) : null,
-          ]),
-          item.detail ? el('pre', { className: 'tool-detail-pre', text: item.detail }) : null,
-        ]);
-        dom.chatTimeline.appendChild(details);
+      } else if (item.kind === 'tools') {
+        const failed = item.steps.filter(t=>['failed','denied'].includes(t.status)).length;
+        const running = item.steps.some(t=>['running','pending','in_progress'].includes(t.status));
+        const label = item.steps.length + (item.steps.length===1?' action':' actions') +
+          (failed?' · '+failed+' failed':'') + (running?' · Working…':'');
+        const group = el('details',{className:'action-log',dataset:{key:item.key},open:expanded.has(item.key)},[el('summary',{text:label})]);
+        item.steps.forEach((step,i)=>{
+          const key=item.key+':'+i;
+          group.append(el('details',{dataset:{key},open:expanded.has(key)},[
+            el('summary',{text:[step.status,step.title].filter(Boolean).join(' · ')}),
+            step.detail ? el('pre',{className:'tool-detail-pre',text:step.detail}) : null
+          ]));
+        });
+        dom.chatTimeline.append(group);
       } else if (item.kind === 'approval') {
         dom.chatTimeline.appendChild(buildApprovalCard(item.approval));
       } else if (item.kind === 'error') {
@@ -1857,7 +1858,7 @@
         );
       } else if (item.kind === 'result') {
         const title = item.data.title || 'Build / Run Result';
-        const summary = item.data.summary || item.data.message || JSON.stringify(item.data);
+        const summary = item.data.summary || item.data.message || 'Open Results for details.';
         dom.chatTimeline.appendChild(
           el('div', { className: 'result-card', style: 'max-width:680px;' }, [
             el('div', { className: 'result-top' }, [
@@ -2326,8 +2327,25 @@
   /* -------------------------------------------------------------------------
    * Navigation, Tabs, Drawer, Composer & Viewport Helpers
    * ------------------------------------------------------------------------- */
+  function showTools(open){
+    $('tool-tabs').hidden=!open;
+    $('workspace-tools').setAttribute('aria-expanded',String(open));
+  }
+  $('workspace-tools').onclick=()=>showTools($('tool-tabs').hidden);
+  function returnToChat() {
+    setActiveTab('chat');
+    dom.chatScroll.focus({preventScroll:true});
+  }
+  $('back-chat').onclick=returnToChat;
+  $('permission-link').onclick=()=>setActiveTab('approvals');
+  $('search-sessions').oninput=renderSessionsList;
+
+  new ResizeObserver(()=>dom.panelChat.style.setProperty('--composer-height',dom.composerWrap.offsetHeight+'px')).observe(dom.composerWrap);
   function setActiveTab(tab) {
     state.activeTab = tab;
+    $('back-chat').hidden=tab==='chat';
+    $('workspace-tools').textContent=tab==='chat'?'Tools':$('tab-'+tab).firstElementChild.textContent;
+    showTools(false);
     dom.tabButtons.forEach((btn) => {
       btn.setAttribute('aria-selected', String(btn.dataset.tab === tab));
     });
@@ -2380,6 +2398,7 @@
     const hasSession = Boolean(state.activeSessionId);
     const hasText = dom.promptInput.value.trim().length > 0 || state.pendingFiles.length > 0;
     dom.promptInput.disabled = !hasSession;
+    mic.disabled = !hasSession;
     dom.promptInput.placeholder = !hasSession
       ? 'Start or select a session first…'
       : getActiveJob()
@@ -2530,6 +2549,9 @@
       if (!dom.modalArtifact.hidden) closeArtifactModal();
       else if (!dom.modalNewSession.hidden) closeNewSessionModal();
       else if (state.drawerOpen) closeDrawer();
+      else if (!$('tool-tabs').hidden) showTools(false);
+      else if (state.activeTab !== 'chat') returnToChat();
+      else document.querySelector('.session-meter').open=false;
     });
 
     // Network & foreground reconnect hooks

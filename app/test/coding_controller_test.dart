@@ -15,6 +15,17 @@ CodingController controllerFor(FakeCodingServer s) => CodingController(
 
 void main() {
   group('buildTranscript', () {
+    test('folds command updates by job without printing usage JSON', () {
+      final items = buildTranscript([
+        ev(1,'tool',{'id':'one','title':'Test','status':'running'},'j1'),
+        ev(2,'usage',{'threadId':'hidden','total':{'totalTokens':100}},'j1'),
+        ev(3,'tool',{'id':'one','status':'completed','detail':'done'},'j1'),
+        ev(4,'tool',{'id':'one','title':'Retest','status':'running'},'j2'),
+      ]);
+      expect(items.map((i)=>i.text),['Test','Retest']);
+      expect(items.first.status,'completed');
+      expect(items.first.detail,'done');
+    });
     test('joins assistant deltas and lets the final message replace them', () {
       final items = buildTranscript([
         ev(1, 'user', {'text': 'fix it'}, 'j1'),

@@ -4,6 +4,7 @@ import type { Store, SessionRow, AgentId } from './db.js';
 import type { JobRunner, McpServer } from './jobs.js';
 import type { ModelCatalog } from './agents/models.js';
 import { HttpError } from './projects.js';
+import type { Teams } from './teams.js';
 import { clip, redact } from './sanitize.js';
 /**
  * "Ask another agent": a Kiro or Antigravity turn gets a small tool server (mcp-delegate.ts) that can start a
@@ -19,14 +20,15 @@ export class Delegations {
     private store: Store,
     private runner: () => JobRunner,
     private catalog: ModelCatalog,
-    private opts: { baseUrl: string; nodePath: string; scriptPath: string },
+    private opts: { baseUrl: string; nodePath: string; scriptPath: string; teams?: Teams },
   ) {}
   /** Tool servers for one turn: only ACP agents, only top-level (non-delegated) sessions. */
   mcpFor(s: SessionRow, jobId: string): McpServer[] {
     if (!ACP.includes(s.agent) || this.store.delegation(s.id)) return [];
     const tok = randomBytes(24);
     this.tokens.set(jobId, tok);
-    const others = (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent);
+    const team = this.opts.teams?.forSession(s.id);
+    const others = team && this.opts.teams!.isChat(team.id) ? ['kiro','codex'] : team ? ['kiro'] : (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent);
     return [
       {
         name: 'companion',
@@ -36,6 +38,7 @@ export class Delegations {
           { name: 'COMPANION_DELEGATE_URL', value: this.opts.baseUrl },
           { name: 'COMPANION_DELEGATE_JOB', value: jobId },
           { name: 'COMPANION_DELEGATE_TOKEN', value: tok.toString('hex') },
+          ...(team ? [{name:'COMPANION_TEAM_REVIEW',value:'1'}] : []),
           { name: 'COMPANION_DELEGATE_AGENTS', value: others.join(',') },
         ],
       },
@@ -61,20 +64,39 @@ export class Delegations {
     if (!(agent in NAMES) || agent === parent.agent) throw new HttpError(400, `agent must be one of ${(Object.keys(NAMES) as AgentId[]).filter((a) => a !== parent.agent).join(', ')}`);
     if (typeof b?.prompt !== 'string' || !b.prompt.trim()) throw new HttpError(400, 'prompt is required');
     if (b.prompt.length > 20_000) throw new HttpError(413, 'prompt too long');
-    const cat = await this.catalog.get(agent);
+    let team = this.opts.teams?.forSession(parent.id);
+    if (team) {
+      if (!['working','reviewing','fixing'].includes(team.status)) throw new HttpError(409, 'Team run is stopped');
+      if (agent==='codex' && parent.agent==='antigravity' && this.opts.teams!.isChat(team.id)) {
+        if (parentJob.status!=='running' || team.active_job!==parentJobId) throw new HttpError(409,'The asking turn has ended');
+        this.store.addEvent(parent.id,parentJobId,'review_request',{text:b.prompt.trim()});
+        return {agent,status:'scheduled',reply:'Codex will review once you finish this turn. Do not wait or repeat the results. End with TEAM_TURN: REVIEW for review only, or TEAM_TURN: WORK for completed implementation.'};
+      }
+      if (agent !== 'kiro' || parent.agent !== 'antigravity') throw new HttpError(400, 'Team coordinator delegates implementation only to Kiro; Codex review is automatic');
+      if (this.opts.teams!.members(team.id).some((s) => s.role === 'kiro' && this.store.jobsForSession(s.id).some((j) => j.status === 'queued' || j.status === 'running'))) throw new HttpError(409, 'Wait for the current Kiro worker before starting another');
+    }
+    const cat = await (team ? this.opts.teams!.profiles.get(agent) : this.catalog.get(agent));
     if (!cat.available) throw new HttpError(503, `${NAMES[agent]} is not available: ${cat.reason ?? 'unknown reason'}`);
+    if (this.store.getJob(parentJobId)?.status !== 'running') throw new HttpError(409, 'The asking turn has ended');
+    if (team && this.opts.teams!.members(team.id).filter((s) => s.role === 'kiro' && this.store.delegation(s.id)?.parent_job_id === parentJobId).length >= 12) throw new HttpError(409, 'Worker task limit reached for this pass');
+    if (team && this.opts.teams!.members(team.id).some((s) => s.role === 'kiro' && this.store.jobsForSession(s.id).some((j) => j.status === 'queued' || j.status === 'running'))) throw new HttpError(409, 'Wait for the current Kiro worker');
+    if (team) team = this.opts.teams!.get(team.id);
     const last = this.store.getPref(`last_model:${agent}`);
-    const model = last && cat.models.some((m) => m.id === last) ? last : cat.defaultModel;
+    const requested = b.model ?? (team ? team.kiro_model : undefined);
+    if (requested !== undefined && (typeof requested !== 'string' || !cat.models.some((m) => m.id === requested))) throw new HttpError(400, 'model is not offered by the selected agent');
+    if (team && requested !== team.kiro_model) throw new HttpError(400, 'Use the Kiro model selected for this team run');
+    const model = requested ?? (last && cat.models.some((m) => m.id === last) ? last : cat.defaultModel);
     const child = this.store.createSession({
       project: parent.project,
       agent,
       model,
       title: clip(`From ${NAMES[parent.agent]}: ${b.prompt.trim().replace(/\s+/g, ' ')}`, 120),
-      mode: parent.mode,
+      mode: team?.mode ?? parent.mode,
       cwd: parent.cwd,
       worktree_branch: parent.worktree_branch,
       base_branch: parent.base_branch,
     });
+    if (team) this.opts.teams!.attach(team.id, child.id, 'kiro');
     const job = this.runner().enqueue(child, b.prompt, false, { delegated: true });
     this.store.addDelegation({ child_session_id: child.id, child_job_id: job.id, parent_session_id: parent.id, parent_job_id: parentJob.id });
     this.store.addEvent(parent.id, parentJob.id, 'tool', {

@@ -17,7 +17,7 @@ export class CodexAdapter implements Adapter {
   ) {}
 
   async run(ctx: TurnContext): Promise<TurnResult> {
-    const peer = new RpcPeer(this.cmd, [...this.prefixArgs, 'app-server'], { cwd: ctx.cwd, path: ctx.agentPath, jsonrpcField: false });
+    const peer = new RpcPeer(this.cmd, [...this.prefixArgs, ...(ctx.runtime?.args ?? []), 'app-server'], { cwd: ctx.cwd, path: ctx.agentPath, jsonrpcField: false, env: ctx.runtime?.env });
     ctx.onProcess(peer.proc);
     const filePaths = new Map<string, string[]>();
     const deltaItems = new Set<string>();
@@ -67,6 +67,10 @@ export class CodexAdapter implements Adapter {
     // Extra sandbox permissions, user-input prompts and MCP elicitations are refused (RpcPeer answers
     // "method not supported"), which Codex treats as a decline.
 
+    peer.onNotification('thread/tokenUsage/updated', (p:any) => {
+      if (threadId && p.threadId!==threadId) return;
+      ctx.emit('usage',{threadId:p.threadId,model:ctx.model,provider:ctx.runtime?.provider??null,total:p.tokenUsage?.total,last:p.tokenUsage?.last,fromStart:!ctx.agentSessionId||p.threadId!==ctx.agentSessionId});
+    });
     peer.onNotification('item/agentMessage/delta', (p: any) => {
       if (p?.turnId && turnId && p.turnId !== turnId) return;
       if (typeof p?.delta === 'string') {
@@ -133,6 +137,7 @@ export class CodexAdapter implements Adapter {
       peer.notifyPeer('initialized');
       const settings = {
         model: ctx.model,
+        ...(ctx.runtime?.provider?.startsWith('amazon-bedrock') ? { serviceTier: 'default' } : {}),
         cwd: ctx.cwd,
         approvalPolicy: 'untrusted',
         approvalsReviewer: 'user',

@@ -4,6 +4,8 @@ import type { ActionRequest } from './policy.js';
 
 /** What an adapter gets for one job (one prompt turn). */
 export interface TurnContext {
+  /** Team-only launch configuration; absent for individual sessions. */
+  runtime?: { args?: string[]; env?: NodeJS.ProcessEnv; provider?: string };
   sessionId: string;
   jobId: string;
   cwd: string;

@@ -168,6 +168,9 @@ export class Store {
       CREATE INDEX IF NOT EXISTS grant_audit_session ON grant_audit(session_id, ts);
       -- Attachments sent with a prompt (paths inside the checkout, no file bytes) and delegated child jobs.
       CREATE TABLE IF NOT EXISTS job_files (job_id TEXT PRIMARY KEY REFERENCES jobs(id), files TEXT NOT NULL);
+      -- One-time tokens for the Approve/Deny buttons in phone notifications (hash only; the token lives in the notification).
+      CREATE TABLE IF NOT EXISTS notify_tokens (
+        approval_id TEXT PRIMARY KEY REFERENCES approvals(id), token_hash TEXT NOT NULL, created_at TEXT NOT NULL, used_at TEXT);
       CREATE TABLE IF NOT EXISTS delegations (
         child_session_id TEXT PRIMARY KEY REFERENCES sessions(id), child_job_id TEXT NOT NULL, parent_session_id TEXT NOT NULL,
         parent_job_id TEXT NOT NULL, created_at TEXT NOT NULL);
@@ -326,6 +329,17 @@ export class Store {
 
   expireAllPending() {
     this.db.prepare("UPDATE approvals SET status = 'expired', decided_at = ? WHERE status = 'pending'").run(now());
+  }
+
+  // ---- notification button tokens
+  setNotifyToken(approvalId: string, tokenHash: string) {
+    this.db.prepare('INSERT OR REPLACE INTO notify_tokens (approval_id, token_hash, created_at, used_at) VALUES (?,?,?,NULL)').run(approvalId, tokenHash, now());
+  }
+
+  /** Burns the token for this approval. True only for the first call with the matching token. */
+  consumeNotifyToken(approvalId: string, tokenHash: string): boolean {
+    const r = this.db.prepare('UPDATE notify_tokens SET used_at = ? WHERE approval_id = ? AND token_hash = ? AND used_at IS NULL').run(now(), approvalId, tokenHash);
+    return Number(r.changes) === 1;
   }
 
   // ---- remembered grants
