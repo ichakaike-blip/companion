@@ -19,7 +19,7 @@ afterAll(async () => {
 type S = { id: string };
 const newSession = async (body: Record<string, unknown>, hh = h) => {
   const agent = (body.agent as string) ?? 'kiro';
-  const model = agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5';
+  const model = agent === 'codex' ? 'gpt-fake' : agent === 'cursor' ? 'cursor-test' : 'claude-opus-5.5';
   const r = await hh.call('POST', '/api/sessions', { body: { agent, model, mode: 'ask', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as S;
@@ -41,10 +41,10 @@ const text = (sid: string, jid: string, hh = h) =>
 const decide = (id: string, decision: string, extra: Record<string, unknown> = {}, hh = h) => hh.call('POST', `/api/approvals/${id}`, { body: { decision, ...extra } });
 const approvalsOf = (sid: string, jid: string, hh = h) => hh.store.db.prepare('SELECT * FROM approvals WHERE session_id = ? AND job_id = ?').all(sid, jid) as any[];
 
-const EXPECT_OK: Record<string, string> = { kiro: 'OUTCOME selected:allow_once', antigravity: 'OUTCOME selected:allow_once', codex: 'decision=accept' };
+const EXPECT_OK: Record<string, string> = { kiro: 'OUTCOME selected:allow_once', cursor: 'OUTCOME selected:allow_once', codex: 'decision=accept' };
 
 describe('remembered approvals: same behaviour for every agent adapter', () => {
-  for (const agent of ['kiro', 'antigravity', 'codex'] as const) {
+  for (const agent of ['kiro', 'cursor', 'codex'] as const) {
     it(`${agent}: always approve remembers the exact command for this session only; changed/denied/revoked ask again`, async () => {
       const s = await newSession({ project: 'alpha', agent });
       // Turn 1: the card offers "Always approve" with the exact scope.

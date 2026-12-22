@@ -138,7 +138,11 @@ void main() {
     await settle(t);
     await t.scrollUntilVisible(find.text('Plan usage'), 200, scrollable: find.byType(Scrollable).first);
     await settle(t);
+    expect(find.text('GPT · Amazon Bedrock'), findsOneWidget);
+    expect(find.textContaining('\$0.7946 estimated this month'), findsOneWidget);
     expect(find.text('Kiro · KIRO POWER'), findsOneWidget);
+    expect(find.text('Cursor · Plus'), findsOneWidget);
+    expect(find.text('14.2% used'), findsOneWidget);
     expect(find.text('37.7% used'), findsOneWidget);
     expect(find.textContaining('3,774.4 of 10,000 credits'), findsOneWidget);
     expect(find.text('Codex · plus'), findsOneWidget);

@@ -93,6 +93,7 @@ export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: b
   const projects = new Projects(cfg);
   const node = process.execPath;
   const adapters = {
+    cursor: new AcpAdapter('cursor', 'Cursor', node, [join(FIXTURES, 'fake-acp.mjs')]),
     kiro: new AcpAdapter('kiro', 'Kiro', node, [join(FIXTURES, 'fake-acp.mjs')]),
     antigravity: new AcpAdapter('antigravity', 'Antigravity', node, [join(FIXTURES, 'fake-acp.mjs')], true),
     codex: new CodexAdapter(node, [join(FIXTURES, 'fake-codex.mjs')]),
@@ -113,7 +114,7 @@ export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: b
   });
   const terminal = new Terminal(store, runner, stateDir, cfg.agentPath, assertCwd);
   const results = new Results(store, reports, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
-  const models = { kiro: ['claude-opus-5.5', 'claude-haiku-5.5', 'bad-model'], codex: ['gpt-fake'], antigravity: ['gemini-3.8-flash-low'] } as const;
+  const models = { cursor:['cursor-test'], kiro: ['claude-opus-5.5', 'claude-haiku-5.5', 'bad-model'], codex: ['gpt-fake'], antigravity: ['gemini-3.8-flash-low'] } as const;
   const catalog = {
     get: async (a: keyof typeof models) => ({ available: true, models: models[a].map((id) => ({ id, name: id })), defaultModel: models[a][0], fetchedAt: Date.now() }),
   } as unknown as ModelCatalog;

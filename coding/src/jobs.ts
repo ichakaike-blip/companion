@@ -281,6 +281,8 @@ export class JobRunner {
     const s = this.store.getSession(sessionId);
     if (!s) return 'unknown session';
     if (s.mode === mode) return null;
+    if (s.agent === 'cursor' && this.store.jobsForSession(s.id).some(j=>j.status==='running'))
+      return 'Finish the current Cursor turn before changing permissions.';
     this.store.updateSession(s.id, { mode });
     this.store.addEvent(s.id, null, 'mode', { session_id: s.id, mode, by });
     if (mode !== 'auto') return null;
@@ -482,7 +484,7 @@ export class JobRunner {
           if (this.opts.actionAllowed && !this.opts.actionAllowed(s, a.kind, a.command)) {
             if (!this.opts.waitForAction) return false;
             const id=`team-wait-${j.id}`;
-            emit('tool',{id,title:'Waiting for Kiro to finish with shared files',status:'waiting'});
+            emit('tool',{id,title:'Waiting for the executor to finish with shared files',status:'waiting'});
             if (!await this.opts.waitForAction(s,a.kind,a.command,ctrl.signal)) return false;
             emit('tool',{id,title:'Shared files are available; continuing',status:'completed'});
           }
@@ -582,7 +584,7 @@ export function acquireFlock(path: string, signal: AbortSignal): Promise<() => v
 function killGroupIfAgent(pid: number) {
   try {
     const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-    if (!/(kiro-cli|codex|agy)/.test(cmd)) return;
+    if (!/(kiro-cli|codex|agy|cursor-agent)/.test(cmd)) return;
     process.kill(-pid, 'SIGKILL');
   } catch {}
 }

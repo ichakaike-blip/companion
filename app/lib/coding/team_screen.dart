@@ -12,6 +12,7 @@ import 'controller.dart';
 import 'models.dart';
 import 'image_clipboard.dart';
 import 'team_usage_panel.dart';
+import 'voice_prompt.dart';
 
 class TeamScreen extends StatefulWidget {
   const TeamScreen({super.key, required this.controller});
@@ -33,13 +34,14 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
   String? project, selected, error;
   String mode = 'edits';
   int passes = 2;
-  bool worktree = true, loading = true, sending = false, refreshing = false;
+  bool worktree = true, loading = true, sending = false, refreshing = false, dictating = false;
   Timer? timer;
   bool showJumpLatest = false;
   int bottomRequest = 0;
-  bool get ready =>
-      agents.length == 3 &&
-      agents.every((a) => a.available && a.models.isNotEmpty);
+  String executor = 'kiro';
+  bool get ready => ['antigravity', executor, 'codex'].every(
+    (id) => agents.any((a) => a.id == id && a.available && a.models.isNotEmpty),
+  );
   bool get active => [
     'working',
     'reviewing',
@@ -196,6 +198,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
       messages = [];
       images.clear();
       error = null;
+      dictating = false;
     });
     _refresh();
   }
@@ -249,6 +252,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
           'webp',
           'gif',
           'pdf',
+          'mp3',
+          'mp4',
           'txt',
           'md',
           'json',
@@ -264,6 +269,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
           'webp' => 'image/webp',
           'gif' => 'image/gif',
           'pdf' => 'application/pdf',
+          'mp3' => 'audio/mpeg',
+          'mp4' => 'video/mp4',
           _ => 'text/plain',
         };
         _addFile(OutgoingFile(f.name, mime, await f.xFile.readAsBytes()));
@@ -322,6 +329,19 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _voiceComplete(String draft, String? message) {
+    if (!mounted) return;
+    setState(() => dictating = false);
+    if (message != null) _error(message);
+    if (draft.trim().isEmpty) return;
+    final prefix = prompt.text.isEmpty ? '' : '${prompt.text}\n';
+    final text = prefix + draft.trim();
+    prompt.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+
   Future<void> _send() async {
     if (sending ||
         (prompt.text.trim().isEmpty && files.isEmpty) ||
@@ -342,7 +362,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
           'prompt': text,
           'chat': true,
           'agy_model': models['antigravity'],
-          'kiro_model': models['kiro'],
+          'executor': executor,
+          '${executor}_model': models[executor],
           'codex_model': models['codex'],
           'mode': mode,
           'max_passes': passes,
@@ -470,6 +491,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
     final fields = {
       'antigravity': 'agy_model',
       'kiro': 'kiro_model',
+      'cursor': 'cursor_model',
       'codex': 'codex_model',
     };
     final choices = id == null
@@ -478,6 +500,9 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
             for (final a in agents)
               a.id: (run?[fields[a.id]] ?? models[a.id]).toString(),
           };
+    var worker = id == null
+        ? executor
+        : (run?['executor'] as String? ?? 'kiro');
     var permission = run?['mode'] as String? ?? mode;
     var limit = (run?['max_passes'] as int? ?? passes).clamp(1, 5).toInt();
     var saving = false;
@@ -502,12 +527,45 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                for (final a in agents)
+                _selectField<String>(
+                  'Executor',
+                  worker,
+                  [
+                    for (final a in agents.where(
+                      (a) => a.id == 'kiro' || a.id == 'cursor',
+                    ))
+                      DropdownMenuItem(
+                        value: a.id,
+                        enabled: a.available && a.models.isNotEmpty,
+                        child: Text(
+                          a.available ? a.name : '${a.name} (unavailable)',
+                        ),
+                      ),
+                  ],
+                  (value) {
+                    if (value == null) return;
+                    update(() {
+                      worker = value;
+                      final agent = agents.firstWhere((a) => a.id == value);
+                      if (!agent.models.any((m) => m.id == choices[value]))
+                        choices[value] = agent.defaultModel;
+                    });
+                    if (id == null) setState(() => executor = value);
+                  },
+                ),
+                for (final a in agents.where(
+                  (a) =>
+                      a.id == 'antigravity' ||
+                      a.id == 'codex' ||
+                      a.id == worker,
+                ))
                   _selectField<String>(
                     a.id == 'antigravity'
                         ? 'AGY'
                         : a.id == 'kiro'
-                        ? 'Kiro worker'
+                        ? 'Kiro model'
+                        : a.id == 'cursor'
+                        ? 'Cursor model'
                         : 'Codex · Bedrock',
                     choices[a.id],
                     [
@@ -594,7 +652,14 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                                       5,
                                     ))
                                   'max_passes': limit,
-                                for (final entry in choices.entries)
+                                if (worker != (run?['executor'] ?? 'kiro'))
+                                  'executor': worker,
+                                for (final entry in choices.entries.where(
+                                  (e) =>
+                                      e.key == 'antigravity' ||
+                                      e.key == 'codex' ||
+                                      e.key == worker,
+                                ))
                                   if (entry.value != run?[fields[entry.key]])
                                     fields[entry.key]!: entry.value,
                               });
@@ -733,6 +798,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
       ),
     );
     if (updates.isEmpty) {
+      final wait = '${(detail?['run'] as Map?)?['detail'] ?? ''}';
+      if (wait.contains('waiting') || wait.contains('queued')) return '$prefix$wait';
       return '${prefix}Agent is working · waiting for the next update';
     }
     final s = updates.first,
@@ -776,7 +843,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
         for (final s in members)
           ListTile(
             title: Text(
-              "${{'antigravity': 'AGY · Lead', 'kiro': 'Kiro · Worker', 'codex': s['role'] == 'working' ? 'Codex · Lead' : 'Codex · Review'}[s['agent']]} · ${s['model']}",
+              "${{'antigravity': 'AGY · Lead', 'kiro': 'Kiro · Worker', 'cursor': 'Cursor · Worker', 'codex': s['role'] == 'working' ? 'Codex · Lead' : 'Codex · Review'}[s['agent']]} · ${s['model']}",
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
             trailing: const Icon(Icons.chevron_right),
@@ -976,7 +1043,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                                   ),
                                   SizedBox(height: 10),
                                   Text(
-                                    'AGY coordinates, Kiro builds and Codex reviews.',
+                                    'AGY coordinates, Kiro or Cursor builds and Codex reviews.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(color: Palette.secondary),
                                   ),
@@ -1169,6 +1236,9 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
+                  if (dictating)
+                    VoicePrompt((body) => client.teamVoice(selected, body), onComplete: _voiceComplete)
+                  else
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
@@ -1205,6 +1275,11 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                             focusedBorder: InputBorder.none,
                           ),
                         ),
+                      ),
+                      IconButton(
+                        tooltip: 'Dictate message',
+                        onPressed: () => setState(() => dictating = true),
+                        icon: const Icon(Icons.mic_none_rounded),
                       ),
                       IconButton(
                         tooltip: 'Send message',

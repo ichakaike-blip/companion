@@ -3,6 +3,13 @@ import 'package:flutter/material.dart';
 import '../ui/theme.dart';
 import 'client.dart';
 
+String bedrockCost(Object? value) {
+  final m = value is Map ? value : const {};
+  if ((m['samples'] as num? ?? 0) == 0) return 'No tokens reported';
+  final unpriced = (m['unpriced'] as num? ?? 0) > 0;
+  return '${unpriced ? 'Known cost ' : ''}\$${(m['usd'] as num? ?? 0).toStringAsFixed(4)}${unpriced ? ' + unpriced usage' : ''}';
+}
+
 class TeamUsagePanel extends StatefulWidget {
   const TeamUsagePanel({super.key, required this.client, this.teamId});
   final CodingClient client;
@@ -72,11 +79,7 @@ class _TeamUsagePanelState extends State<TeamUsagePanel> {
   Map _map(Object? v) => v is Map ? v : const {};
   List<Map> get usage =>
       (data?['usage'] as List? ?? []).whereType<Map>().toList();
-  String cost(Object? value) {
-    final m = _map(value);
-    if ((m['samples'] as num? ?? 0) == 0) return 'No tokens reported';
-    return '${(m['unpriced'] as num? ?? 0) > 0 ? 'Known cost ' : ''}\$${(m['usd'] as num? ?? 0).toStringAsFixed(4)}${(m['unpriced'] as num? ?? 0) > 0 ? ' + unpriced usage' : ''}';
-  }
+  String cost(Object? value) => bedrockCost(value);
 
   String percent(String id) {
     final a = usage.where((a) => a['agent'] == id).firstOrNull;
@@ -99,7 +102,7 @@ class _TeamUsagePanelState extends State<TeamUsagePanel> {
       subtitle: Text(
         data == null
             ? (error ?? 'Loading usage…')
-            : 'GPT ${cost(gpt['month'])} · AGY ${percent('antigravity')} · Kiro ${percent('kiro')}',
+            : 'GPT ${cost(gpt['month'])} · AGY ${percent('antigravity')} · Kiro ${percent('kiro')} · Cursor ${percent('cursor')}',
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(fontSize: 11, color: Palette.secondary),
@@ -145,7 +148,7 @@ class _TeamUsagePanelState extends State<TeamUsagePanel> {
                 for (final a in usage) ...[
                   const SizedBox(height: 18),
                   Text(
-                    '${a['agent'] == 'kiro' ? 'Kiro' : 'AGY'}${a['plan'] == null ? '' : ' · ${a['plan']}'}',
+                    '${a['agent'] == 'kiro' ? 'Kiro' : a['agent'] == 'cursor' ? 'Cursor' : 'AGY'}${a['plan'] == null ? '' : ' · ${a['plan']}'}',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
                   if (a['account'] != null)

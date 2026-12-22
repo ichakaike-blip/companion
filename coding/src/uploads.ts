@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { HttpError } from './projects.js';
 /**
- * Files sent with a prompt (photos, screenshots, PDFs, text). They are saved inside the session checkout under
+ * Files sent with a prompt (photos, screenshots, PDFs, text, MP3 and MP4). They are saved inside the session checkout under
  * `.companion-uploads/` (git-ignored through .git/info/exclude, never committed), so every agent can read them
  * with its normal tools without an outside-the-project approval. Images are also passed to agents that accept
  * image input directly; PDFs get a text copy next to them because agents read text, not PDF bytes.
@@ -20,7 +20,7 @@ const TEXTY = /^(text\/[a-z0-9.+-]+|application\/(json|xml|x-yaml|yaml))$/;
 export interface SavedAttachment {
   name: string;
   mime: string;
-  kind: 'image' | 'pdf' | 'text';
+  kind: 'image' | 'pdf' | 'text' | 'audio' | 'video';
   bytes: number;
   /** Relative to the session checkout. */
   path: string;
@@ -42,6 +42,9 @@ function sniff(b: Buffer): string | null {
   if (b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
   if (b.length >= 6 && /^GIF8[79]a$/.test(b.toString('ascii', 0, 6))) return 'image/gif';
   if (b.length >= 5 && b.toString('ascii', 0, 5) === '%PDF-') return 'application/pdf';
+  if (b.length >= 12 && b.toString('ascii', 4, 8) === 'ftyp') return 'video/mp4';
+  if (b.length >= 3 && b.toString('ascii', 0, 3) === 'ID3') return 'audio/mpeg';
+  if (b.length >= 2 && b[0] === 0xff && (b[1]! & 0xe0) === 0xe0 && (b[1]! & 0x06) !== 0) return 'audio/mpeg';
   return null;
 }
 /** Validates the request's `attachments` array (owner input) and decodes it. Throws 400/413 on bad input. */
@@ -61,7 +64,7 @@ export function parseAttachments(v: unknown): Array<{ name: string; mime: string
     // The file's own bytes decide images and PDFs; the claimed type only decides plain text.
     const claimed = typeof a.mime === 'string' ? a.mime.toLowerCase().trim() : '';
     const mime = sniff(data) ?? (TEXTY.test(claimed) && !data.includes(0) ? claimed : null);
-    if (!mime) throw new HttpError(415, `attachment ${i + 1}: only photos (PNG, JPEG, WebP, GIF), PDFs and text files are accepted`);
+    if (!mime) throw new HttpError(415, `attachment ${i + 1}: only photos (PNG, JPEG, WebP, GIF), PDFs, MP3, MP4 and text files are accepted`);
     return { name: safeName(a.name, `attachment-${i + 1}`), mime, data };
   });
 }
@@ -103,7 +106,7 @@ export async function saveAttachments(cwd: string, files: Array<{ name: string; 
     used.add(name);
     const abs = join(dir, name);
     writeFileSync(abs, f.data, { mode: 0o600 });
-    const kind: SavedAttachment['kind'] = IMAGE.has(f.mime) ? 'image' : f.mime === 'application/pdf' ? 'pdf' : 'text';
+    const kind: SavedAttachment['kind'] = IMAGE.has(f.mime) ? 'image' : f.mime === 'application/pdf' ? 'pdf' : f.mime === 'audio/mpeg' ? 'audio' : f.mime === 'video/mp4' ? 'video' : 'text';
     const item: SavedAttachment = { name, mime: f.mime, kind, bytes: f.data.length, path: relative(cwd, abs), abs };
     if (kind === 'pdf') {
       const t = await pdfText(f.data);
@@ -129,6 +132,7 @@ export function describeAttachments(a: SavedAttachment[]): string {
         ? `- ${x.path} (PDF, ${x.pages ?? '?'} pages). Its text is in ${x.textPath}; read that file.`
         : `- ${x.path} (PDF; ${x.note ?? 'text could not be extracted'}).`;
     if (x.kind === 'image') return `- ${x.path} (${x.mime} image${''}, also attached to this message)`;
+    if (x.kind === 'audio' || x.kind === 'video') return `- ${x.path} (${x.mime} file)`;
     return `- ${x.path} (${x.mime} text file)`;
   });
   return `\n\n[The owner attached ${a.length === 1 ? 'a file' : `${a.length} files`}, saved in this project (git-ignored):\n${lines.join('\n')}]`;

@@ -3,7 +3,7 @@ import { mkdirSync, chmodSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-export type AgentId = 'codex' | 'kiro' | 'antigravity';
+export type AgentId = 'codex' | 'kiro' | 'antigravity' | 'cursor';
 export type PermissionMode = 'ask' | 'edits' | 'auto';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'edits', 'auto'];
 export type JobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';

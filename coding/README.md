@@ -1,6 +1,6 @@
 # Companion Coding (VM-private service)
 
-Runs Codex, Kiro and Antigravity on this VM for the owner's phone. It is reachable only over Tailscale and is
+Runs Codex, Kiro, Cursor and Antigravity on this VM for the owner's phone. It is reachable only over Tailscale and is
 separate from the Cloud Run backend in `backend/`; it changes nothing there.
 
 * Phone browser: **https://dev-workstation.tail2a63a8.ts.net/** (Tailscale Serve, tailnet only)
@@ -14,8 +14,8 @@ separate from the Cloud Run backend in `backend/`; it changes nothing there.
 | `src/main.ts` | wiring, listeners, shutdown |
 | `src/server.ts` | HTTP API (contract: `~/coding-api-contract.txt`), SSE, static files from `public/` |
 | `src/auth.ts` | Tailscale identity, owner check, cookie sessions, CSRF |
-| `src/jobs.ts` | queue (max 2), per-checkout edit lock, emulator flock, approvals, cancel, restart reconciliation |
-| `src/agents/acp.ts` | Kiro (`kiro-cli acp --agent-engine v2`) and Antigravity (`agy acp`) over ACP |
+| `src/jobs.ts` | queue (six Team slots and four individual slots by default), per-checkout edit lock, emulator flock, approvals, cancel, restart reconciliation |
+| `src/agents/acp.ts` | Cursor (`cursor-agent acp --trust`), Kiro (`kiro-cli acp --agent-engine v2`) and Antigravity (`agy acp`) over ACP |
 | `src/agents/codex.ts` | Codex over `codex app-server` |
 | `src/agents/policy.ts` | server-side permission policy |
 | `src/terminal.ts` | approved-command console, per-session persistent log |
@@ -130,6 +130,8 @@ npm ci && npm run typecheck && npm test && npm run build
 
 ## Team workspace
 
+Team jobs use CODING_MAX_JOBS slots (default six). Individual sessions have four additional slots. A Team retains exclusive access to its checkout until the run stops. A separate worktree can run concurrently.
+
 The Team composer keeps usage, permissions, round count and activity within reach. Select
 the permission and round indicator to change an existing chat. **Apply to this chat** saves
 the changes. Permissions affect the next agent action. Full trust can also release pending
@@ -145,11 +147,12 @@ loop. AGY can also request review through the companion tool, which schedules it
 end of the turn. Codex publishes its report directly in chat.
 
 The app's **Coding → Team** screen and web **Team workspace** (`/team.html`) run a separate workflow:
-AGY coordinates and implements UI using the project's installed UI skills; non-UI work goes to one Kiro
-worker at a time using the explicitly selected worker model. The initial Kiro choice is the lowest
-advertised credit multiplier when the CLI reports it. The service starts a fresh Codex reviewer
-when the implementation pass and its workers finish. Small Codex repairs trigger a fresh verification
-session. Larger findings return to AGY/Kiro, up to the selected 1–5 implementation passes (default 2).
+AGY coordinates and implements UI using the project's installed UI skills; AGY can assign independent work to up to five Kiro workers concurrently or one Cursor worker.
+Workers inherit the selected model and share a checkout. AGY must assign disjoint files and wait before writing.
+The service starts a fresh Codex review after implementation. Codex groups findings into repair tasks.
+The service sends these directly to the selected executor and waits for every repair before fresh review.
+Duplicate declared file paths or missing task structure trigger a single combined repair assignment.
+The round limit includes initial implementation. Resume continues a stopped repair loop without restarting AGY.
 A pass without an unambiguous final review verdict stops for attention. Review checks fingerprint
 tracked, staged and untracked changes so a reviewer cannot edit and immediately self-certify a pass.
 These checks do not prove correctness; transcripts, test results and diffs remain available for review.
@@ -169,12 +172,12 @@ pre-approves file edits but commands ask; **Approve for me** is the existing ful
 
 ### Accounts and Bedrock
 
-Individual sessions retain their current CLI configuration. Team AGY uses separate `--app-data-dir`
+Individual Kiro, Cursor and Antigravity sessions retain their current CLI accounts. Individual Codex uses the same Amazon Bedrock provider, region, credentials and model list as Team Codex, including the default service tier and disabled web search. Team AGY uses separate `--app-data-dir`
 and `--gemini-dir` locations under the service state directory. The app-data argument is a relative
 subdirectory name within the isolated Gemini directory, as required by the AGY language server. Kiro keeps the existing account.
-Team Codex explicitly selects `amazon-bedrock-runtime` and forwards only the AWS authentication variables
+Codex explicitly selects `amazon-bedrock-runtime` and forwards only the AWS authentication variables
 needed for that process; it does not silently fall back to ChatGPT. Supported models are discovered
-from the configured provider. Model discovery alone does not prove AWS model invocation permission.
+from the configured provider. Model discovery alone does not prove AWS model invocation permission. Start a new individual Codex session to pick a Bedrock model; an older session keeps the model id it was created with.
 
 1. Run `coding/scripts/team-agy-login.sh` interactively as the service user and sign into the **new**
    Google account in the browser. The script does not copy the existing AGY credentials.
@@ -194,7 +197,7 @@ the reviewer is a local Codex session and reports missing research tools. This r
 and worker tasks, but does not enforce a dollar budget or estimate token savings.
 
 Use `POST /api/teams/:id/settings` with any of `mode`, `max_passes`, `agy_model`,
-`kiro_model` and `codex_model`. Use `POST /api/teams/:id/review` to ask Codex directly.
+`executor`, `kiro_model`, `cursor_model` and `codex_model`. Use `POST /api/teams/:id/review` to ask Codex directly.
 
 API: `GET /api/teams/config`, `GET/POST /api/teams`, `GET /api/teams/:id`,
 `POST /api/teams/:id/cancel`, `POST /api/teams/:id/resume`. Mutations use the same owner, session-cookie
@@ -255,8 +258,9 @@ action and rich image insertion from compatible keyboards (such as a keyboard cl
 Normal text paste is preserved. Clipboard access occurs on an explicit paste action; it does not monitor
 the clipboard. Android image paste uses content URIs granted by the clipboard/keyboard; unsupported
 clipboard formats can still be attached from Photos. Six attachments, 10 MB per file and 20 MB total
-are enforced. Chat images are saved in the project's ignored upload directory and served only to the
-owner through a registered Team image URL; arbitrary filesystem paths are refused.
+are enforced. Photos, PDFs, text, MP3 and MP4 files can be attached. Chat images are saved in the project's ignored upload directory and served only to the
+owner through a registered Team image URL; arbitrary filesystem paths are refused. MP3 and MP4 files
+are saved the same way and listed by name for the agent.
 
 Chat API additions: `GET /api/teams/:id/chat`, `POST /api/teams/:id/messages` with optional
 `attachments`, and `GET /api/teams/:id/image?path=...`. Set `chat:true` when creating a conversation;
@@ -266,14 +270,16 @@ the earlier bounded-run API remains compatible. Browser checks: `node tests/team
 ### Team usage and checkout coordination
 
 Team's usage panel is available on web and Android via `GET /api/teams/usage`.
-It reads AGY quota from the isolated Team Google account and Kiro credits from the existing
-Kiro account, caches quota for two minutes, and supports explicit refresh. Known exhausted
-free-tier AGY quota produces a visible error with its reset time before a new task starts.
-Quota lookup does not submit an inference prompt.
+It reads AGY quota from the isolated Team Google account, Kiro credits from the existing
+Kiro account, and Cursor included usage from the signed-in Cursor CLI account. Quota is
+cached for two minutes and supports explicit refresh. Known exhausted free-tier AGY quota
+produces a visible error with its reset time before a new task starts. Quota lookup does
+not submit an inference prompt. The individual workspace shows the same Cursor meter.
 
-GPT costs are estimates from Team Bedrock token events, including cache reads/writes and
-long-context rates. They show today, month, and selected conversation totals in USD. Only
-Team Bedrock sessions are counted; independent subscription sessions are excluded. Historical
+GPT costs are estimates from Bedrock token events, including cache reads/writes and
+long-context rates. They show today, month, and selected conversation totals in USD on
+both the Team workspace and the individual workspace, including the phone app. Team
+conversations and individual Codex sessions on this Bedrock setup are included. Historical
 Team token events are recovered from local Codex rollouts and cumulative events deduplicated.
 Unreported tokens and models without configured prices are marked incomplete. Prices use
 published Standard commercial rates, exclude taxes, discounts, and tool charges, and are
@@ -282,7 +288,8 @@ The [AWS GPT-6.3 Astra rate card](https://docs.aws.amazon.com/bedrock/latest/use
 covers global and geographic inference and the 272,000 input token threshold. Startup prices
 previously unpriced Astra samples without duplicating usage or changing counters.
 
-The selected conversation displays its actual project and checkout path. While Kiro holds
+The selected conversation displays its actual project and checkout path. While another
+session holds the same checkout, AGY stays queued and the chat reports that wait. While Kiro holds
 the checkout, AGY waits before mutating it rather than receiving a permission rejection;
 plain `git status` remains available. Live activity and message receipts remain visible while
 waiting for an assistant reply. Account limits, model transport failures, and queued checkout
@@ -333,8 +340,23 @@ Use server-side AWS credentials with transcribe:StartStreamTranscription.
 Audio streams through the authenticated coding service to Amazon Transcribe.
 Transcription is billable while recording, including silence.
 
-Tap the microphone in an individual session and tap Stop when finished.
-On the web, Alt+M toggles recording. Pauses do not end dictation.
+Tap the microphone in an individual session or the Team workspace and tap Stop when finished.
+A new Team chat can be dictated before it is created. On the web, Alt+M toggles recording. Pauses do not end dictation.
 Stop inserts the US English transcript into the composer without rewriting it.
 Send is separate. Cancel discards the recording. One recording can run at a
 time for up to 30 minutes. Audio stays in memory on the coding server.
+
+
+### Cursor and executor selection
+
+Individual sessions offer Kiro, Codex and Cursor. Codex uses the Team Bedrock setup. Existing Antigravity sessions
+keep their history. In Team chat settings, choose Kiro or Cursor as the executor
+and select its model. Switch between turns to keep the same checkout and lead
+conversation. Existing runs default to Kiro. Team creation requires only the
+selected executor’s model, plus the AGY and Codex models.
+
+Install Cursor CLI under the service user and run `cursor-agent login`.
+Companion reads the available models and default through ACP. Cursor CLI
+trusts the chosen checkout, so use trusted projects. Ask uses Cursor's native
+read-only mode. In agent mode Cursor can write files directly. Companion
+handles permission requests that Cursor emits. Change modes between turns.

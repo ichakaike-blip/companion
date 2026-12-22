@@ -21,6 +21,10 @@ void main() {
     expect(server.bodies['/api/teams']!.single['kiro_model'], 'small');
     await c.teamAction('team1', resume: false);
     await c.teamAction('team1', resume: true);
+    await c.teamVoice(null, {'action': 'start'});
+    await c.teamVoice('team1', {'action': 'cancel', 'id': 'voice-test'});
+    expect(server.paths, contains('POST /api/teams/draft/voice'));
+    expect(server.paths, contains('POST /api/teams/team1/voice'));
     expect(server.paths, contains('POST /api/teams/team1/cancel'));
     expect(server.paths, contains('POST /api/teams/team1/resume'));
     c.close();
@@ -52,6 +56,7 @@ void main() {
     }
     expect(find.byType(TeamScreen), findsOneWidget);
     expect(find.text('What shall we build?'), findsOneWidget);
+    expect(find.byTooltip('Dictate message'), findsOneWidget);
     await t.tap(find.text('Usage'));
     await t.pumpAndSettle();
     expect(find.byType(TeamUsagePanel),findsOneWidget);
@@ -95,6 +100,62 @@ void main() {
     final body = server.bodies['/api/teams']!.single;
     expect(body['agy_model'], 'gemini-team');
     expect(body['kiro_model'], isNotEmpty);
+    expect(body['codex_model'], isNotEmpty);
+    expect(body['worktree'], true);
+    expect(body['max_passes'], 2);
+    expect(body['mode'], 'edits');
+    expect(body['chat'], true);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    c.dispose();
+    await t.pump(const Duration(seconds: 4));
+  });
+  testWidgets('Team can select Cursor in place of Kiro', (t) async {
+    final server = FakeCodingServer();
+    server.agents[2] = {
+      'id': 'antigravity',
+      'name': 'AGY',
+      'available': true,
+      'defaultModel': 'gemini-team',
+      'models': [
+        {'id': 'gemini-team', 'name': 'Gemini Team'},
+      ],
+    };
+    server.agents.add({'id':'cursor','name':'Cursor','available':true,'defaultModel':'composer-2.5[fast=false]','models':[{'id':'composer-2.5[fast=false]','name':'Composer 2.5'}]});
+    final c = CodingController(
+      clientFactory: (b) => CodingClient(b, client: server.client),
+      loadEndpoint: () async => Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),
+      saveEndpoint: (_) async {},
+    );
+    await c.start();
+    await t.pumpWidget(MaterialApp(home: TeamScreen(controller: c)));
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await t.tap(find.byTooltip('Chat settings'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('Executor:kiro')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cursor').last);
+    await t.pumpAndSettle();
+    expect(find.text('Cursor model'),findsOneWidget);
+    await t.tapAt(const Offset(10,10));
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'Fix parser');
+    FocusManager.instance.primaryFocus?.unfocus();
+    t.testTextInput.hide();
+    await t.pump();
+    await t.pump();
+    await t.pump();
+    await t.tap(find.byTooltip('Send message'));
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    final body = server.bodies['/api/teams']!.single;
+    expect(body['agy_model'], 'gemini-team');
+    expect(body['executor'],'cursor');
+    expect(body['cursor_model'],'composer-2.5[fast=false]');
+    expect(body.containsKey('kiro_model'),isFalse);
     expect(body['codex_model'], isNotEmpty);
     expect(body['worktree'], true);
     expect(body['max_passes'], 2);

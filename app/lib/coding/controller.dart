@@ -38,21 +38,33 @@ class CodingController extends ChangeNotifier {
   String? agentId;
   String? modelId;
   List<AgentUsage>? usage;
+  Map<String, dynamic>? gpt;
+  String? pricedSessionId;
   String? usageError;
   bool usageLoading = false;
-  Future<void> loadUsage({bool fresh = false}) async {
+  int _usageGeneration = 0;
+  Future<void> loadUsage({bool fresh = false, String? sessionId}) async {
     final c = _client;
-    if (c == null || usageLoading) return;
+    if (c == null) return;
+    final token = ++_usageGeneration;
+    final scope = sessionId ?? open?.sessionId;
     usageLoading = true;
     _notify();
     try {
-      usage = await c.usage(fresh: fresh);
+      final report = await c.usage(fresh: fresh, sessionId: scope);
+      if (token != _usageGeneration) return;
+      usage = report.agents;
+      gpt = report.gpt;
+      pricedSessionId = scope;
       usageError = null;
     } on CodingException catch (e) {
+      if (token != _usageGeneration) return;
       usageError = e.message;
     } finally {
-      usageLoading = false;
-      _notify();
+      if (token == _usageGeneration) {
+        usageLoading = false;
+        _notify();
+      }
     }
   }
   /// Permission mode for the next new session.
@@ -239,6 +251,7 @@ class CodingController extends ChangeNotifier {
     final s = open = SessionState(c, id, initial: sessions.where((x) => x.id == id).firstOrNull);
     s.onModeChanged = sessionModeChanged;
     s.start();
+    unawaited(loadUsage(sessionId: id));
     return s;
   }
 

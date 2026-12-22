@@ -38,6 +38,7 @@ async function handle(m) {
       mcp = p.mcpServers ?? [];
       update(p.sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'REPLAYED HISTORY' } });
       return send({ id: m.id, result: {} });
+    case 'session/set_mode': return send({ id: m.id, result: {} });
     case 'session/set_model':
       if (p.modelId === 'bad-model') return send({ id: m.id, error: { code: -32602, message: 'unknown model' } });
       return send({ id: m.id, result: {} });

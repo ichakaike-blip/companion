@@ -19,6 +19,11 @@ type S = { id: string; mode: string };
 const model = (agent: string) => (agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5');
 const newSession = async (body: Record<string, unknown>) => {
   const agent = (body.agent as string) ?? 'kiro';
+  // Existing AGY sessions remain readable and steerable after removal from the picker.
+  if (agent === 'antigravity') {
+    const project = String(body.project);
+    return h.store.createSession({project,agent,model:model(agent),title:'Existing AGY',mode:body.mode==='auto'?'auto':'ask',cwd:h.cfg.projectsRoot+'/'+project,worktree_branch:null,base_branch:null});
+  }
   const r = await h.call('POST', '/api/sessions', { body: { agent, model: model(agent), mode: 'ask', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as S;

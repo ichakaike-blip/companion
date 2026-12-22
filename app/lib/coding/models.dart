@@ -149,7 +149,7 @@ class AgentUsage {
   final String? note;
   final String? error;
   final DateTime? checkedAt;
-  String get name => const {'kiro': 'Kiro', 'antigravity': 'Antigravity', 'codex': 'Codex'}[agent] ?? agent;
+  String get name => const {'cursor': 'Cursor', 'kiro': 'Kiro', 'antigravity': 'Antigravity', 'codex': 'Codex'}[agent] ?? agent;
   factory AgentUsage.fromJson(Map<String, dynamic> j) => AgentUsage(
     agent: _s(j['agent']),
     ok: j['ok'] == true,

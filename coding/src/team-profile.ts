@@ -13,6 +13,12 @@ export interface TeamProfiles {
   description: { agyDataDir: string; agyGeminiDir: string; bedrockRegion: string; bedrockProfile: string | null; bedrockProvider?: string };
 }
 
+/** Bedrock for every Codex session. Team AGY keeps its isolated profile; other individual agents keep their own accounts. */
+export function sessionRuntime(session: { id: string; agent: AgentId }, teams: { forSession(id: string): unknown } | undefined, profiles: TeamProfiles): Runtime | undefined {
+  if (session.agent === 'codex') return profiles.runtime('codex');
+  return teams?.forSession(session.id) ? profiles.runtime(session.agent) : undefined;
+}
+
 /** Separate AGY OAuth/settings and explicit Bedrock provider, never a ChatGPT fallback. */
 export function teamProfiles(path: string, stateDir: string, env: NodeJS.ProcessEnv = process.env): TeamProfiles {
   const agyDirName = env.CODING_TEAM_AGY_DIR_NAME ?? 'antigravity-cli';

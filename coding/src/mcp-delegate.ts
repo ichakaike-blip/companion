@@ -14,7 +14,7 @@ const TOOLS = [
   {
     name: 'ask_agent',
     description:
-      (process.env.COMPANION_TEAM_REVIEW ? 'Team Codex is for independent review only. Calling it schedules a review after your turn ends. Do not wait for it. For Kiro, omit model to inherit current settings. ' : '') +
+      (process.env.COMPANION_TEAM_REVIEW ? 'Team Codex is for independent review only. Calling it schedules a review after your turn ends. Do not wait for it. For the executor, omit model to inherit current settings. ' : '') +
       `Hand a task to another coding agent working in this same project on this machine (${AGENTS.join(', ')}). ` +
       'It starts a new session for that agent with your instructions, waits up to wait_seconds, and returns its reply. ' +
       'Its file edits and commands follow the same approval rules as yours. If it is still working, call agent_status with the returned session id.',
@@ -22,7 +22,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         agent: { type: 'string', enum: AGENTS, description: 'Which agent to ask.' },
-        model: { type: 'string', description: 'Explicit model ID for this worker; team runs use the selected Kiro model.' },
+        model: { type: 'string', description: 'Explicit model ID for this worker; team runs use the selected executor model.' },
         prompt: { type: 'string', description: 'Complete instructions; the other agent does not see this conversation.' },
         wait_seconds: { type: 'integer', minimum: 0, maximum: 600, description: 'How long to wait for it to finish (default 90).' },
       },

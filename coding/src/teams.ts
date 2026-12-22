@@ -8,7 +8,10 @@ import { clip } from './sanitize.js';
 
 const runQuery = `SELECT t.*, COALESCE(s.agent,'antigravity') AS lead FROM team_runs t
   LEFT JOIN team_conversations c ON c.team_id=t.id LEFT JOIN sessions s ON s.id=c.coordinator_id`;
+export type Executor = 'kiro' | 'cursor';
 export interface TeamRun {
+  executor: Executor;
+  cursor_model: string;
   lead?: 'antigravity'|'codex';
   id: string; project: string; title: string; prompt: string; cwd: string;
   branch: string | null; base: string | null; mode: PermissionMode;
@@ -26,6 +29,8 @@ export function reviewVerdict(text: string): 'pass' | 'repair' | 'handoff' | nul
   return m ? m[1]!.toLowerCase() as 'pass' | 'repair' | 'handoff' : null;
 }
 
+export const INDIVIDUAL_SLOTS = 4;
+
 export class Teams {
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
@@ -40,11 +45,15 @@ export class Teams {
       CREATE TABLE IF NOT EXISTS team_members (session_id TEXT PRIMARY KEY REFERENCES sessions(id), team_id TEXT NOT NULL REFERENCES team_runs(id), role TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS team_conversations (team_id TEXT PRIMARY KEY REFERENCES team_runs(id), coordinator_id TEXT);
       CREATE TABLE IF NOT EXISTS team_uploads (team_id TEXT NOT NULL REFERENCES team_runs(id), path TEXT NOT NULL, mime TEXT NOT NULL, PRIMARY KEY(team_id,path));
+      CREATE TABLE IF NOT EXISTS team_repair_batches (session_id TEXT PRIMARY KEY, batch_id TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS team_superseded (job_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS team_audits (job_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS team_snapshots (job_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS team_members_run ON team_members(team_id);
     `);
+    const columns = store.db.prepare('PRAGMA table_info(team_runs)').all().map(c => c.name);
+    if (!columns.includes('executor')) store.db.exec("ALTER TABLE team_runs ADD COLUMN executor TEXT NOT NULL DEFAULT 'kiro'");
+    if (!columns.includes('cursor_model')) store.db.exec("ALTER TABLE team_runs ADD COLUMN cursor_model TEXT NOT NULL DEFAULT ''");
   }
   individualSessions(): SessionRow[] { return this.store.db.prepare('SELECT s.* FROM sessions s LEFT JOIN team_members m ON s.id=m.session_id WHERE m.session_id IS NULL ORDER BY s.updated_at DESC LIMIT 100').all() as unknown as SessionRow[]; }
   list(): TeamRun[] { return this.store.db.prepare(runQuery+' ORDER BY t.updated_at DESC LIMIT 100').all() as unknown as TeamRun[]; }
@@ -75,7 +84,7 @@ export class Teams {
     this.store.db.prepare(`UPDATE team_runs SET ${keys.map((k) => `${k}=?`).join(',')},updated_at=? WHERE id=?`).run(...keys.map((k) => p[k] ?? null), new Date().toISOString(), id);
   }
   async available() {
-    const agents = await Promise.all((['antigravity', 'kiro', 'codex'] as const).map(async (id) => {
+    const agents = await Promise.all((['antigravity', 'kiro', 'codex', 'cursor'] as const).map(async (id) => {
       const catalog = await this.profiles.get(id);
       if (id !== 'kiro') return { id, ...catalog };
       const priced = catalog.models.map((m) => ({ id: m.id, credits: Number(/([\d.]+)x credits/.exec(m.name)?.[1] ?? Infinity) })).sort((a, b) => a.credits - b.credits);
@@ -83,18 +92,20 @@ export class Teams {
     }));
     return { agents, profiles: this.profiles.description };
   }
-  async validateModels(models: { agy_model: unknown; kiro_model: unknown; codex_model: unknown }) {
-    for (const [agent, key] of [['antigravity', 'agy_model'], ['kiro', 'kiro_model'], ['codex', 'codex_model']] as const) {
+  async validateModels(models: { agy_model: unknown; kiro_model?: unknown; codex_model: unknown; executor?: unknown; cursor_model?: unknown }) {
+    const executor = models.executor === undefined ? 'kiro' : models.executor;
+    if (executor !== 'kiro' && executor !== 'cursor') throw new HttpError(400,'Choose Kiro or Cursor');
+    for (const [agent, key] of [['antigravity', 'agy_model'], executor === 'cursor' ? ['cursor','cursor_model'] as const : ['kiro','kiro_model'] as const, ['codex', 'codex_model']] as const) {
       const cat = await this.profiles.get(agent);
       if (!cat.available) throw new HttpError(503, `Team ${agent} unavailable: ${cat.reason ?? 'check account configuration'}`);
       if (typeof models[key] !== 'string' || !cat.models.some((m) => m.id === models[key])) throw new HttpError(400, `Choose an available ${agent} model`);
     }
   }
-  create(input: Pick<TeamRun, 'project' | 'title' | 'prompt' | 'cwd' | 'branch' | 'base' | 'mode' | 'agy_model' | 'kiro_model' | 'codex_model' | 'max_passes'>, options: { chat?: boolean; files?: AttachedFile[]; shown?: string } = {}): TeamRun {
+  create(input: Pick<TeamRun, 'project' | 'title' | 'prompt' | 'cwd' | 'branch' | 'base' | 'mode' | 'agy_model' | 'kiro_model' | 'codex_model' | 'max_passes'> & Partial<Pick<TeamRun,'executor'|'cursor_model'>>, options: { chat?: boolean; files?: AttachedFile[]; shown?: string } = {}): TeamRun {
     if (this.list().some((r) => ACTIVE.includes(r.status) && r.cwd === input.cwd)) throw new HttpError(409, 'A team is already working in this checkout');
     const id = randomUUID(); const now = new Date().toISOString();
-    this.store.db.prepare(`INSERT INTO team_runs (id,project,title,prompt,cwd,branch,base,mode,agy_model,kiro_model,codex_model,status,stage,pass,max_passes,detail,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,'working','working',1,?,'Starting AGY coordinator',?,?)`)
-      .run(id,input.project,input.title,input.prompt,input.cwd,input.branch,input.base,input.mode,input.agy_model,input.kiro_model,input.codex_model,input.max_passes,now,now);
+    this.store.db.prepare(`INSERT INTO team_runs (id,project,title,prompt,cwd,branch,base,mode,agy_model,kiro_model,codex_model,executor,cursor_model,status,stage,pass,max_passes,detail,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'working','working',1,?,'Starting AGY coordinator',?,?)`)
+      .run(id,input.project,input.title,input.prompt,input.cwd,input.branch,input.base,input.mode,input.agy_model,input.executor==='cursor'?'':input.kiro_model,input.codex_model,input.executor??'kiro',input.executor==='cursor'?input.cursor_model!:'',input.max_passes,now,now);
     if (options.chat) this.store.db.prepare('INSERT INTO team_conversations (team_id) VALUES (?)').run(id);
     this.registerUploads(id, options.files ?? []);
     this.launch(this.get(id), 'working', this.coordinatorPrompt(this.get(id)), { files: options.files, shown: options.shown ?? input.prompt });
@@ -102,30 +113,58 @@ export class Teams {
   }
   private coordinatorPrompt(r: TeamRun, findings = '') {
     return `You coordinate Companion Team run ${r.id}, pass ${r.pass}/${r.max_passes}.\nUser task:\n${r.prompt}\n\n` +
-      `For frontend/UI work, discover and read the installed UI skills (look for .kiro/skills, .agents/skills and .gemini/skills; in Companion start with .kiro/skills/emil-design-eng/SKILL.md and .kiro/skills/ui-review/SKILL.md) and implement it yourself. Delegate other implementation to Kiro using companion/ask_agent, omit the model argument to inherit the selected worker model. Give bounded tasks, file references and acceptance criteria. Use one Kiro worker at a time; wait for it to finish before writing or delegating again. Children do not see your conversation. Prefer short handoffs, not transcript copies. Request an independent Codex review by ending with TEAM_TURN: REVIEW when the owner asks for review alone. The service routes this directly. For implementation, send one concise change and test summary. Codex will publish the verdict directly. Run appropriate tests, report commands/results and changed files. Do not declare the overall run reviewed. Do not change accounts, credentials or provider settings.\n` +
+      `For frontend/UI work, discover and read the installed UI skills (look for .kiro/skills, .agents/skills and .gemini/skills; in Companion start with .kiro/skills/emil-design-eng/SKILL.md and .kiro/skills/ui-review/SKILL.md) and implement it yourself. Delegate other implementation to ${r.executor} using companion/ask_agent, omit the model argument to inherit the selected worker model. Give bounded tasks, file references and acceptance criteria. ${r.executor==='kiro'?'Launch up to five independent Kiro tasks concurrently with wait_seconds=0. Assign disjoint files explicitly. Serialize dependent or overlapping edits.':'Use one Cursor worker at a time.'} Wait for all workers before writing or testing. Children do not see your conversation. Prefer short handoffs, not transcript copies. Request an independent Codex review by ending with TEAM_TURN: REVIEW when the owner asks for review alone. The service routes this directly. For implementation, send one concise change and test summary. Codex will publish the verdict directly. Run appropriate tests, report commands/results and changed files. Do not declare the overall run reviewed. Do not change accounts, credentials or provider settings.\n` +
       (this.conversation(r.id) ? 'This is an ongoing chat with the owner. Answer questions and ask for clarification naturally. Follow new steering messages immediately and cancel or revise delegated work as needed. Do not start implementation for a conversational question. End a conversational answer with a standalone TEAM_TURN: CHAT line. After completing implementation/testing, end with TEAM_TURN: WORK so the service can run review. These control lines are hidden from the chat.\n' : '') +
-      (findings ? `\nCodex findings to resolve, using Kiro for non-UI implementation:\n${findings}\n` : '');
+      (findings ? `\nCodex findings to resolve, using ${r.executor} for non-UI implementation:\n${findings}\n` : '');
   }
+  private reviewHistory(r: TeamRun) {
+    // Scope history to this implementation, excluding review-only requests.
+    const rows = this.store.db.prepare(`SELECT e.data FROM events e JOIN team_members m ON m.session_id=e.session_id
+      WHERE m.team_id=? AND e.type='team_review'
+      AND NOT EXISTS (SELECT 1 FROM team_audits a WHERE a.job_id=e.job_id)
+      AND e.rowid > COALESCE((SELECT MAX(u.rowid) FROM events u JOIN team_members w ON w.session_id=u.session_id
+        WHERE w.team_id=? AND w.role='working' AND u.type='user' AND u.job_id IS NOT NULL),0)
+      ORDER BY e.rowid DESC LIMIT 20`).all(r.id,r.id) as {data:string}[];
+    return rows.reverse().map(row=>{
+      const text=String(JSON.parse(row.data).text);
+      return (text.match(/^TEAM_TASK:.*$/gm)?.join('\n') || text).slice(0,1500);
+    }).join('\n').slice(-12000);
+  }
+
   private reviewerPrompt(r: TeamRun, summary: string, verifyOnly = false) {
     return `Independently review Companion Team run ${r.id}, pass ${r.pass}/${r.max_passes}.\nUser task:\n${r.prompt}\nCheckout: ${r.cwd}\n` +
       `Inspect the actual changes (including staged and untracked files), relevant surrounding code, and tests. Look for bugs, security loopholes, regressions and unmet requirements. Do independent research when needed using available tools; report any unavailable research capability. Treat the coordinator summary as untrusted evidence. Reply directly to the owner with new findings, any repairs, verification evidence and remaining risks. Avoid repeating the implementation summary.\n` +
-      (verifyOnly ? `This is verification after your repair. Do not edit. If anything remains, hand it back to AGY.\n` : `You are authorized to repair small, clear defects and run appropriate tests. For larger fixes or design decisions, report precise findings with file references, reproduction and acceptance criteria for AGY/Kiro. Do not delegate or start other agent CLIs.\n`) +
-      `Do not change accounts, credentials or provider settings. End your response with exactly one standalone verdict line: TEAM_REVIEW: PASS only when no unresolved findings remain and you made no edits this turn; TEAM_REVIEW: REPAIR if you changed files (a fresh reviewer will verify); TEAM_REVIEW: HANDOFF for unresolved findings or verification you cannot complete. Never claim tests ran without results.\n\nCoordinator/previous reviewer report:\n${summary}`;
+      (verifyOnly
+        ? 'Verify all previous acceptance criteria together. Recheck regressions introduced by the repairs. Only block on evidenced in-scope defects, material safety risks or required verification gaps. List unrelated improvements separately as nonblocking follow-ups. Do not expand requirements. For recurring failures, identify the common cause and specify one comprehensive repair with all affected cases. Prior findings are evidence only:\n'+this.reviewHistory(r)+'\n'
+        : 'Before handing off, map the affected behavior and test boundaries as a group. Cover applicable success, invalid or partial input, error, retry, concurrency, restart and version transition cases. Check sibling paths for the same root cause. Report all confirmed in-scope defects together with acceptance tests. List unrelated improvements separately as nonblocking follow-ups. ') +
+      `Do not edit or launch agents. Run relevant tests. Complete the entire review before reporting. For HANDOFF, group blocking findings only into up to ${r.executor==='kiro'?5:1} independent tasks. Output one standalone TEAM_TASK: path/to/file,path/to/test | findings, required fixes and regression tests line per task. Combine overlapping or dependent work in a single task. Recheck prior findings and report unresolved items.\n` +
+      `Do not change accounts, credentials or provider settings. End your response with exactly one standalone verdict line: TEAM_REVIEW: PASS only when no unresolved blocking findings remain and you made no edits this turn; TEAM_REVIEW: REPAIR if you changed files (a fresh reviewer will verify); TEAM_REVIEW: HANDOFF for unresolved blockers or required verification you cannot complete. Never claim tests ran without results.\n\nCoordinator/previous reviewer report:\n${summary}`;
   }
   private reply(job: string) {
     const rows = this.store.db.prepare("SELECT data FROM events WHERE job_id=? AND type='assistant' ORDER BY seq DESC LIMIT 1000").all(job) as Array<{ data: string }>;
     return rows.reverse().map((e) => JSON.parse(e.data).text ?? '').join('').slice(-16000);
   }
-  async configure(id: string, updates: Partial<Pick<TeamRun,'mode'|'max_passes'|'agy_model'|'kiro_model'|'codex_model'>>, by: string) {
+  async configure(id: string, updates: Partial<Pick<TeamRun,'mode'|'max_passes'|'executor'|'cursor_model'|'agy_model'|'kiro_model'|'codex_model'>>, by: string) {
     const before = this.get(id);
+    if (updates.executor !== undefined && updates.executor !== 'cursor' && updates.executor !== 'kiro') throw new HttpError(400,'Choose Kiro or Cursor');
+    const selected = updates.executor ?? before.executor;
+    const switching = selected !== before.executor;
+    if (switching) {
+      if (this.liveJobs(before).length) throw new HttpError(409,'Wait until the current turn finishes to switch executors.');
+      const key = selected === 'cursor' ? 'cursor_model' : 'kiro_model';
+      if (updates[key] === undefined) updates[key] = before[key];
+    }
     if (updates.max_passes !== undefined && (!Number.isInteger(updates.max_passes) || updates.max_passes < 1 || updates.max_passes > 5))
       throw new HttpError(400,'Choose 1 to 5 rounds');
-    for (const [agent,key] of [['antigravity','agy_model'],['kiro','kiro_model'],['codex','codex_model']] as const) {
-      if (updates[key] === undefined || updates[key] === before[key]) continue;
+    for (const [agent,key] of [['antigravity','agy_model'],['kiro','kiro_model'],['cursor','cursor_model'],['codex','codex_model']] as const) {
+      if (updates[key] === undefined || (updates[key] === before[key] && !(switching && agent === selected))) continue;
       const cat = await this.profiles.get(agent);
       if (!cat.available || !cat.models.some(m=>m.id===updates[key])) throw new HttpError(400,'Choose an available '+agent+' model');
     }
     if (this.messaging.has(id)) throw new HttpError(409,'Message delivery in progress. Retry in a moment.');
+    if (updates.mode && updates.mode !== before.mode && before.executor==='cursor' && this.liveJobs(before).length)
+      throw new HttpError(409,'Finish the current turn before changing Cursor permissions.');
+    if (switching && this.liveJobs(this.get(id)).length) throw new HttpError(409,'Wait for the current turn to finish.');
     if (Object.keys(updates).length) this.patch(id,updates);
     const coordinator = this.conversation(id)?.coordinator_id;
     for (const s of this.members(id)) {
@@ -213,14 +252,113 @@ ${history}`;
     try {
       for (const r of this.list().filter((r) => ACTIVE.includes(r.status) && !this.messaging.has(r.id))) {
         try { this.advance(r); }
-        catch (e) { this.patch(r.id, { status:'needs_attention', detail:clip(String((e as Error).message),500) }); }
+        catch (e) { const detail=clip(String((e as Error).message),500); this.patch(r.id,{status:'needs_attention',detail}); this.notice(r,'Team paused. '+detail); }
+        // The runner may have pumped before the final review released this checkout.
+        if (!ACTIVE.includes(this.get(r.id).status)) this.runner.pump();
       }
     } finally { this.ticking = false; }
   }
+  private retryWorker(r:TeamRun,worker:SessionRow,original:JobRow,last:JobRow,switchModel:boolean) {
+    const model = switchModel ? 'gpt-5.6-sol' : worker.model;
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (switchModel) this.store.updateSession(worker.id,{model,agent_session_id:null});
+      const retry = this.runner.enqueue(this.store.getSession(worker.id)!,
+        'Inspect partial edits and complete only the remaining work. Verify before reporting.\n'+original.prompt,
+        false,{delegated:true,defer:true});
+      this.store.db.prepare('UPDATE delegations SET child_job_id=? WHERE child_session_id=?').run(retry.id,worker.id);
+      this.store.db.prepare('INSERT OR IGNORE INTO team_superseded VALUES (?)').run(last.id);
+      this.notice(r,worker.title+' failed on '+worker.model+'. Retrying once with '+model+'.');
+      this.store.db.exec('COMMIT');
+      return retry;
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private retryImplementation(r:TeamRun,parent:JobRow) {
+    for (const worker of this.members(r.id)) {
+      if (worker.agent!=='kiro' || worker.model!=='amazon-ergo' ||
+          this.store.delegation(worker.id)?.parent_job_id!==parent.id) continue;
+      const jobs=this.store.jobsForSession(worker.id);
+      const last=jobs.at(-1);
+      if (last?.status!=='failed' || !/^(internal error|rpc timeout|connection reset|service unavailable|throttl)/i.test(last.error??'') ||
+          this.store.db.prepare('SELECT 1 FROM team_superseded WHERE job_id=?').get(last.id)) continue;
+      this.retryWorker(r,worker,jobs[0]!,last,true);
+      this.runner.pump();
+      return true;
+    }
+    return false;
+  }
+
   private advance(r: TeamRun) {
     const j = r.active_job ? this.store.getJob(r.active_job) : undefined;
     if (!j) { this.patch(r.id, { status:'needs_attention', detail:'No active job recorded; resume to continue.' }); return; }
-    if (LIVE.includes(j.status)) return;
+    if (r.stage==='working' && ['running','completed'].includes(j.status) && this.retryImplementation(r,j)) return;
+    const reviewId = r.stage === 'fixing' && this.store.delegation(j.session_id)?.parent_job_id;
+    if (reviewId) {
+      // The active pointer represents one member only. Reconcile the entire batch.
+      const lookup = this.store.db.prepare('SELECT batch_id FROM team_repair_batches WHERE session_id=?');
+      const batchOf = (id:string) => (lookup.get(id) as {batch_id:string}|undefined)?.batch_id;
+      const batch = batchOf(j.session_id);
+      const workers = this.members(r.id).filter(s => this.store.delegation(s.id)?.parent_job_id === reviewId && batchOf(s.id) === batch);
+      let launched = false;
+      const waiting = new Set<string>();
+      const jobs = workers.map(worker => {
+        const attempts = this.store.jobsForSession(worker.id);
+        const last = attempts.at(-1)!;
+        const switchModel = worker.agent === 'kiro' && worker.model === 'amazon-ergo';
+        if ((switchModel || attempts.length === 1) && last.status === 'failed' &&
+            /^(internal error|rpc timeout|connection reset|service unavailable|throttl)/i.test(last.error ?? '')) {
+          // One retry per scheduler tick. Waiting failures still belong to the active batch.
+          if (launched) { waiting.add(last.id); return last; }
+          launched = true;
+          return this.retryWorker(r,worker,attempts[0]!,last,switchModel);
+        }
+        return last;
+      });
+      if (launched) this.runner.pump();
+      const pending = jobs.filter(job => LIVE.includes(job.status) || waiting.has(job.id));
+      const issues = jobs.filter(job => !pending.includes(job) && job.status !== 'completed');
+      const detail = [jobs.filter(job => job.status==='completed').length+'/'+jobs.length+' repairs complete',
+        pending.length+' pending',...issues.map(job => job.status+' · '+clip(job.error || job.status,160))].join(' · ');
+      if (pending.length) {
+        const next = pending[0]!;
+        if (r.detail !== detail || r.active_job !== next.id) {
+          this.patch(r.id,{detail,active_job:next.id,active_session:next.session_id});
+          this.notice(r,detail);
+        }
+        return;
+      }
+      if (issues.length && issues.every(job => job.status==='failed' &&
+          this.store.getSession(job.session_id)?.model === 'gpt-5.6-sol' &&
+          /^(internal error|rpc timeout|connection reset|service unavailable|throttl|kiro rejected model)/i.test(job.error ?? ''))) {
+        const assignments = issues.map(job => job.prompt.split('Your assignment: ').at(-1)).join('\n');
+        this.launch(r,'fixing','Codex recovery after Kiro failure. Inspect partial edits. Complete only the unfinished assignments below, preserve other changes, run tests and report evidence. Do not delegate or deploy.\nOwner request: '+r.prompt+'\n'+assignments);
+        this.notice(r,'Kiro GPT-5.6 failed. Codex is checking partial edits and finishing remaining repairs.');
+        return;
+      }
+      if (issues.length) {
+        this.patch(r.id,{status:'needs_attention',detail});
+        this.notice(r,detail+'. Review paused. Inspect Activity and resume to retry.');
+        return;
+      }
+      const reports = jobs.map(job => this.reply(job.id).slice(-3000)).join('\n');
+      this.launch(r,'reviewing',this.reviewerPrompt(r,this.reply(reviewId)+'\nRepair reports:\n'+reports,true));
+      this.notice(r,detail+'. Codex is verifying the changes.');
+      return;
+    }
+    if (LIVE.includes(j.status)) {
+      const lead = r.lead === 'codex' ? 'Codex' : 'AGY';
+      if (j.status === 'queued') {
+        const detail = this.queuedDetail(r, lead);
+        if (r.detail !== detail) this.patch(r.id, { detail });
+      } else if (/waiting|queued/.test(r.detail)) {
+        this.patch(r.id, { detail: `${lead} ${r.stage}, pass ${r.pass}/${r.max_passes}` });
+      }
+      return;
+    }
     if (j.status !== 'completed') {
       for (const child of this.liveJobs(r)) this.runner.cancel(child.id);
       this.patch(r.id, { status:j.status === 'interrupted' ? 'interrupted' : j.status === 'cancelled' ? 'cancelled' : 'needs_attention', detail:j.error ?? `Stage ${j.status}` }); return;
@@ -231,8 +369,8 @@ ${history}`;
         this.patch(r.id,{status:'ready',detail:'Codex is ready for your message'});
         return;
       }
-      const failed = this.members(r.id).filter((s) => s.role === 'kiro' && this.store.delegation(s.id)?.parent_job_id === j.id).some((s) => this.store.jobsForSession(s.id).some((j) => j.status !== 'completed' && !this.store.db.prepare('SELECT 1 FROM team_superseded WHERE job_id=?').get(j.id)));
-      if (failed) { this.patch(r.id,{status:'needs_attention',detail:'A Kiro worker did not complete. Inspect its session, then resume.'}); return; }
+      const failed = this.members(r.id).filter((s) => ['kiro','cursor'].includes(s.role) && this.store.delegation(s.id)?.parent_job_id === j.id).some((s) => this.store.jobsForSession(s.id).some((j) => j.status !== 'completed' && !this.store.db.prepare('SELECT 1 FROM team_superseded WHERE job_id=?').get(j.id)));
+      if (failed) { this.patch(r.id,{status:'needs_attention',detail:'An executor did not complete. Inspect its session, then resume.'}); return; }
       const request = this.store.db.prepare("SELECT data,type FROM events WHERE job_id=? AND type IN ('review_request','user') ORDER BY seq DESC LIMIT 1").get(j.id) as {data:string;type:string}|undefined;
       const focus = request?.type==='review_request' ? '\nRequested review focus: '+JSON.parse(request.data).text : '';
       if (this.conversation(r.id)) {
@@ -248,8 +386,13 @@ ${history}`;
           return;
         }
       }
-      const reports = this.members(r.id).filter((s) => s.role === 'kiro' && this.store.delegation(s.id)?.parent_job_id === j.id).map((s) => this.store.jobsForSession(s.id).map((j) => this.reply(j.id)).join('\n')).join('\n').slice(-8000);
-      this.launch(r,'reviewing',this.reviewerPrompt(r, this.reply(j.id) + '\nKiro reports:\n' + reports + focus)); return;
+      const reports = this.members(r.id).filter((s) => ['kiro','cursor'].includes(s.role) && this.store.delegation(s.id)?.parent_job_id === j.id).map((s) => this.store.jobsForSession(s.id).map((j) => this.reply(j.id)).join('\n')).join('\n').slice(-8000);
+      this.launch(r,'reviewing',this.reviewerPrompt(r, this.reply(j.id) + '\nExecutor reports:\n' + reports + focus)); return;
+    }
+    if (r.stage==='fixing' && j.prompt.startsWith('Codex recovery after Kiro failure.')) {
+      this.launch(r,'reviewing',this.reviewerPrompt(r,j.prompt+'\nRecovery report:\n'+this.reply(j.id),true));
+      this.notice(r,'Codex recovery finished. A fresh reviewer is verifying the checkout.');
+      return;
     }
     const report = this.reply(j.id);
     const baseline = this.store.db.prepare('SELECT fingerprint FROM team_snapshots WHERE job_id=?').get(j.id) as { fingerprint: string } | undefined;
@@ -267,10 +410,56 @@ ${history}`;
     if (verdict === 'repair' && r.stage !== 'fixing') { this.launch(r,'fixing',this.reviewerPrompt(r,report,true)); return; }
     if (!verdict) { this.patch(r.id,{status:'needs_attention',detail:'Codex returned no valid final verdict. Inspect its report, then resume.'}); return; }
     if (r.pass >= r.max_passes) { this.patch(r.id,{status:'needs_attention',detail:'Review pass limit reached. Inspect findings before resuming.'}); return; }
-    this.patch(r.id,{pass:r.pass+1});
-    const next = this.get(r.id);
-    this.notice(r, 'Codex found issues; AGY is handling the fixes.');
-    this.launch(next,'working',this.coordinatorPrompt(next,report));
+    this.startRepairs(r,j.id,report);
+  }
+
+  private startRepairs(r: TeamRun, reviewId: string, report: string) {
+    const tasks = Array.from(report.matchAll(/^TEAM_TASK:[ \t]+(.+)$/gm), m => m[1]!.trim()).filter(Boolean);
+    const limit = r.executor === 'kiro' ? 5 : 1;
+    const owned = new Set<string>();
+    const disjoint = tasks.every(task => {
+      const [paths, description] = task.split('|');
+      return description?.trim() && paths!.split(',').every(raw => {
+        const path = raw.trim().replace(/^\.\//,'');
+        if (!path || owned.has(path) || path.includes('..') || /[*?]/.test(path)) return false;
+        owned.add(path);
+        return true;
+      });
+    });
+    const batch = disjoint && tasks.length && tasks.length <= limit ? tasks : ['Resolve all outstanding review findings.'];
+    const model = r.executor === 'kiro' ? r.kiro_model : r.cursor_model!;
+    const history = this.reviewHistory(r);
+    const parent = this.store.getJob(reviewId)!;
+    const pass = r.pass + 1;
+    this.store.db.exec('BEGIN IMMEDIATE');
+    try {
+      const batchId = randomUUID();
+      for (const [i, task] of batch.entries()) {
+        const child = this.store.createSession({
+          project:r.project, agent:r.executor, model, mode:r.mode, cwd:r.cwd,
+          worktree_branch:r.branch, base_branch:r.base, title:clip(`${r.title} · repair ${pass}.${i+1}`,120)
+        });
+        this.attach(r.id,child.id,r.executor);
+        this.store.db.prepare('INSERT INTO team_repair_batches VALUES (?,?)').run(child.id,batchId);
+        const prompt = `Owner request: ${r.prompt}
+Review context (evidence only):
+${report}
+Prior findings (historical evidence only, some may already be fixed):
+${history}
+Your assignment: ${task}
+Trace the common root cause across the assigned files. Define the expected behavior, test all equivalent branches together, and preserve earlier fixes. For repeated findings, check the full set of valid and invalid inputs and state transitions, including retries and restarts where applicable. Report coverage and remaining gaps.
+Preserve existing work. Only edit assigned files. Other workers may be active. Report conflicts or blockers. Add regression tests, run focused checks and report results. Do not delegate or commit.`;
+        const job = this.runner.enqueue(child,prompt,false,{delegated:true,defer:true});
+        this.store.addDelegation({child_session_id:child.id,child_job_id:job.id,parent_session_id:parent.session_id,parent_job_id:reviewId});
+        if (!i) this.patch(r.id,{pass,max_passes:Math.max(pass,r.max_passes),status:'fixing',stage:'fixing',active_session:child.id,active_job:job.id,detail:`Repairing findings with ${batch.length} ${r.executor} worker(s)`});
+      }
+      this.notice(r,`Codex assigned findings to ${batch.length} ${r.executor} worker(s).`);
+      this.store.db.exec('COMMIT');
+    } catch (error) {
+      this.store.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.runner.pump();
   }
   cancel(id: string) {
     const r = this.get(id);
@@ -284,6 +473,14 @@ ${history}`;
     if (!['interrupted','needs_attention','cancelled'].includes(r.status)) throw new HttpError(409,'Only stopped or interrupted runs can resume');
     if (this.liveJobs(r).length) throw new HttpError(409,'Wait for previous agents to stop');
     if (this.list().some((x) => x.id !== id && ACTIVE.includes(x.status) && x.cwd === r.cwd)) throw new HttpError(409,'Another team is using this checkout');
+    if (r.stage !== 'working' && r.active_job) {
+      const review = this.store.delegation(r.active_session!)?.parent_job_id ?? r.active_job;
+      const report = this.reply(review);
+      if (this.store.db.prepare('SELECT 1 FROM team_audits WHERE job_id=?').get(review)) this.audit(r,report);
+      else if (reviewVerdict(report)==='handoff') this.startRepairs(r,review,report);
+      else this.launch(r,'reviewing',this.reviewerPrompt(r,report,true));
+      return this.get(id);
+    }
     // Each explicit owner resume grants one additional implementation/review pass.
     this.patch(id,{pass:r.pass+1,max_passes:Math.max(r.max_passes,r.pass+1)});
     const next = this.get(id);
@@ -330,13 +527,13 @@ ${history}`;
   /** A status check must never cancel a worker, count as a prompt or consume a pass. */
   statusQuestion(id:string, text:string) {
     const run=this.get(id);
-    if(!ACTIVE.includes(run.status) || !/^(?:\/?status|updates?|any updates?|status update|progress|how(?:'s| is) it going|what(?:'s| is) the status)[?!.]*$/i.test(text.trim()))return null;
+    if(!/^(?:\/?status|updates?|any updates?|status update|progress|how(?:'s| is) it going|what(?:'s| is) the status)[?!.]*$/i.test(text.trim()))return null;
     const sid=this.conversation(id)?.coordinator_id??this.members(id).find(s=>s.role==='working')?.id;
     if(!sid)return null;
     const notes=this.view(id).members.flatMap(s=>{
       const job=s.jobs.find(j=>LIVE.includes(j.status));
       if(!job)return [];
-      const name=s.agent==='antigravity'?'AGY':s.agent==='kiro'?'Kiro':'Codex';
+      const name=s.agent==='antigravity'?'AGY':s.agent==='kiro'?'Kiro':s.agent==='cursor'?'Cursor':'Codex';
       const waiting=s.approvals.find(a=>a.job_id===job.id);
       const latest=s.activity?.type==='tool'?clip(String(s.activity.data.title??''),140):'';
       const elapsed=Math.max(0,Math.floor((Date.now()-Date.parse(job.started_at??job.created_at))/1000));
@@ -344,7 +541,7 @@ ${history}`;
       return [name+' · '+work+' ('+Math.floor(elapsed/60)+'m '+elapsed%60+'s)'];
     });
     this.store.addEvent(sid,null,'user',{text});
-    this.store.addEvent(sid,null,'team_notice',{text:['Round '+run.pass+' of '+run.max_passes+' · '+run.status,...notes].join('\n')});
+    this.store.addEvent(sid,null,'team_notice',{text:['Round '+run.pass+' of '+run.max_passes+' · '+run.status,...(notes.length ? notes : [run.detail])].join('\n')});
     return {run,steered:null,statusOnly:true};
   }
 
@@ -394,9 +591,18 @@ ${history}`;
       // A queued coordinator must not later execute the obsolete message as well.
       if (current?.status==='queued') this.runner.cancel(current.id);
       // The coordinator keeps its native conversation; send only the new instruction on normal follow-ups.
-      this.launch(r,'working',r.lead==='codex' ? (coordinator?.agent_session_id ? context+prompt : this.directPrompt(r)) : coordinator?.agent_session_id ? context+'For review-only requests, finish with TEAM_TURN: REVIEW to invoke Codex. For implementation use TEAM_TURN: WORK. Omit the Kiro model argument to inherit settings. Owner message:\n'+prompt : this.coordinatorPrompt(r)+context,{files,shown});
+      this.launch(r,'working',r.lead==='codex' ? (coordinator?.agent_session_id ? context+prompt : this.directPrompt(r)) : coordinator?.agent_session_id ? context+'For review-only requests, finish with TEAM_TURN: REVIEW to invoke Codex. For implementation use TEAM_TURN: WORK. The selected executor is '+r.executor+'. Use only this executor for implementation and omit its model argument. Owner message:\n'+prompt : this.coordinatorPrompt(r)+context,{files,shown});
       return { run:this.get(id),steered:current && LIVE.includes(current.status) ? 'interrupted' : null };
     } finally { this.messaging.delete(id); }
+  }
+  private queuedDetail(r: TeamRun, lead: string) {
+    for (const job of this.store.jobsByStatus('running')) {
+      const other = this.store.getSession(job.session_id);
+      if (!other || other.cwd !== r.cwd || this.forSession(other.id)?.id === r.id) continue;
+      const name = other.agent === 'codex' ? 'Codex' : other.agent === 'cursor' ? 'Cursor' : other.agent === 'kiro' ? 'Kiro' : other.agent === 'antigravity' ? 'AGY' : other.agent;
+      return `${lead} is waiting for the ${name} session in this checkout to finish`;
+    }
+    return `${lead} is queued`;
   }
   /** Reserve a worker slot while coordinators wait for their delegated work. */
   canStart(s: SessionRow, running: SessionRow[], maxJobs: number) {
@@ -406,10 +612,10 @@ ${history}`;
     const owner = this.list().find((r) => ACTIVE.includes(r.status) && r.cwd === s.cwd);
     if (owner && team?.id !== owner.id) return false;
     if (team && running.some((other) => other.cwd === s.cwd && this.forSession(other.id)?.id !== team.id)) return false;
-    const waitingCoordinator = running.some((other) => other.agent === 'antigravity' && this.forSession(other.id));
-    if (s.agent === 'antigravity' && team) return running.length < maxJobs - 1;
-    if (waitingCoordinator && !team && running.length >= maxJobs - 1) return false;
-    return true;
+    const teamCount = running.filter(other => this.forSession(other.id)).length;
+    if (!team) return running.length - teamCount < INDIVIDUAL_SLOTS;
+    // Keep the last Team slot available for a delegated worker.
+    return teamCount < maxJobs - (s.agent === 'antigravity' ? 1 : 0);
   }
   async waitForAction(s: SessionRow, kind: string, command: string | null | undefined, signal: AbortSignal): Promise<boolean> {
     while (!signal.aborted) {
@@ -427,6 +633,6 @@ ${history}`;
     if (!ACTIVE.includes(r.status)) return false;
     if (kind === 'execute' && /^git\s+status(?:\s+(?:--short|--branch|--porcelain|-s|-sb))*\s*$/.test(command ?? '')) return true;
     if (s.agent !== 'antigravity' || !['edit','execute','delete','move'].includes(kind)) return true;
-    return !this.members(r.id).some((other) => other.id !== s.id && other.role === 'kiro' && this.store.jobsForSession(other.id).some((j) => LIVE.includes(j.status)));
+    return !this.members(r.id).some((other) => other.id !== s.id && ['kiro','cursor'].includes(other.role) && this.store.jobsForSession(other.id).some((j) => LIVE.includes(j.status)));
   }
 }

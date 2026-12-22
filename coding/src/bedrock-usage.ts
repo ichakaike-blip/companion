@@ -68,7 +68,7 @@ export class BedrockUsage {
   record(session:string,job:string,thread:string,model:string,provider:string,total:TokenCounts,last:TokenCounts,ts:string,fromStart=false){
     if(!['amazon-bedrock','amazon-bedrock-runtime'].includes(provider)||!thread||!job)return;
     const membership=this.store.db.prepare('SELECT team_id FROM team_members WHERE session_id=?').get(session) as {team_id:string}|undefined;
-    if(!membership)return;
+    const teamId=membership?.team_id ?? 'individual';
     const prior=this.store.db.prepare('SELECT input,cached,write,output FROM team_bedrock_counters WHERE thread_id=?').get(thread) as unknown as TokenCounts|undefined;
     if(prior&&Object.keys(total).some(k=>total[k as keyof TokenCounts]<prior[k as keyof TokenCounts]))return;
     const delta=prior?{input:total.input-prior.input,cached:total.cached-prior.cached,write:total.write-prior.write,output:total.output-prior.output}:fromStart?total:last;
@@ -77,12 +77,12 @@ export class BedrockUsage {
     this.store.db.exec('BEGIN IMMEDIATE');
     try{
       this.store.db.prepare('INSERT INTO team_bedrock_samples(team_id,session_id,job_id,thread_id,model,provider,ts,input,cached,write,output,usd,source,partial) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
-        .run(membership.team_id,session,job,thread,model,provider,ts,delta.input,delta.cached,delta.write,delta.output,price?.usd??null,price?.source??null,!prior&&!fromStart?1:0);
+        .run(teamId,session,job,thread,model,provider,ts,delta.input,delta.cached,delta.write,delta.output,price?.usd??null,price?.source??null,!prior&&!fromStart?1:0);
       this.store.db.prepare('INSERT INTO team_bedrock_counters VALUES(?,?,?,?,?) ON CONFLICT(thread_id) DO UPDATE SET input=excluded.input,cached=excluded.cached,write=excluded.write,output=excluded.output').run(thread,total.input,total.cached,total.write,total.output);
       this.store.db.exec('COMMIT');
     }catch(e){this.store.db.exec('ROLLBACK');throw e;}
   }
-  /** Recover only the user's Team Bedrock threads; never price the separate ChatGPT subscription. */
+  /** Recover Team Bedrock threads. Individual Codex now uses the same provider; ChatGPT threads stay unpriced. */
   backfill():Promise<void>{return this.scanning??=this.scan().finally(()=>{this.scanning=null;});}
   private async scan(){
     let db:DatabaseSync|undefined;
@@ -111,11 +111,12 @@ export class BedrockUsage {
       }
     }catch{/* Missing thread history is reported as incomplete coverage, never an invented bill. */}finally{db?.close();}
   }
-  summary(teamId?:string){
+  summary(teamId?:string, sessionId?:string){
     const now=new Date(),month=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),1)).toISOString(),today=now.toISOString().slice(0,10)+'T00:00:00.000Z';
-    const aggregate=(since:string,team?:string)=>this.store.db.prepare(`SELECT COALESCE(SUM(usd),0) usd,COALESCE(SUM(input),0) input,COALESCE(SUM(cached),0) cached,COALESCE(SUM(write),0) cacheWrite,COALESCE(SUM(output),0) output,COUNT(*) samples,COUNT(DISTINCT job_id) jobs,COALESCE(SUM(CASE WHEN usd IS NULL THEN 1 ELSE 0 END),0) unpriced,COALESCE(SUM(partial),0) partial FROM team_bedrock_samples WHERE ts>=?${team?' AND team_id=?':''}`).get(...(team?[since,team]:[since]));
+    const aggregate=(since:string, scope?:{column:'team_id'|'session_id'; value:string})=>this.store.db.prepare(`SELECT COALESCE(SUM(usd),0) usd,COALESCE(SUM(input),0) input,COALESCE(SUM(cached),0) cached,COALESCE(SUM(write),0) cacheWrite,COALESCE(SUM(output),0) output,COUNT(*) samples,COUNT(DISTINCT job_id) jobs,COALESCE(SUM(CASE WHEN usd IS NULL THEN 1 ELSE 0 END),0) unpriced,COALESCE(SUM(partial),0) partial FROM team_bedrock_samples WHERE ts>=?${scope?` AND ${scope.column}=?`:''}`).get(...(scope?[since,scope.value]:[since]));
     const missing=this.store.db.prepare("SELECT COUNT(*) count FROM jobs j JOIN sessions s ON s.id=j.session_id JOIN team_members m ON m.session_id=s.id WHERE s.agent='codex' AND j.started_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM team_bedrock_samples u WHERE u.job_id=j.id)").get() as {count:number};
     const models=this.store.db.prepare('SELECT model,COALESCE(SUM(usd),0) usd,SUM(input) input,SUM(output) output,COUNT(*) samples FROM team_bedrock_samples GROUP BY model').all();
-    return {provider:'Amazon Bedrock',currency:'USD',estimated:true,today:aggregate(today),month:aggregate(month),all:aggregate(''),conversation:teamId?aggregate('',teamId):null,models,unreportedJobs:missing.count,pricingAsOf:'2026-12-12',note:'Team GPT usage only. Published Standard commercial rates; includes cache reads/writes and long-context pricing. Excludes taxes, discounts, web-search/tool charges, and usage outside Team. This is an estimate, not the AWS invoice.'};
+    const conversation=sessionId?aggregate('',{column:'session_id',value:sessionId}):teamId?aggregate('',{column:'team_id',value:teamId}):null;
+    return {provider:'Amazon Bedrock',currency:'USD',estimated:true,today:aggregate(today),month:aggregate(month),all:aggregate(''),conversation,models,unreportedJobs:missing.count,pricingAsOf:'2026-12-12',note:'Team and individual Codex on Amazon Bedrock. Published Standard commercial rates; includes cache reads/writes and long-context pricing. Excludes taxes, discounts, and web-search/tool charges. This is an estimate, not the AWS invoice.'};
   }
 }

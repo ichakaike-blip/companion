@@ -32,6 +32,13 @@ describe('Bedrock USD accounting',()=>{
   meter.record(sid,jid,'thread','global.openai.gpt-6.2-sol','amazon-bedrock-runtime',{input:2000,cached:800,write:600,output:200},tokens,ts,true);
   expect((meter.summary('team1').conversation as any).usd).toBeCloseTo(.00478);expect((meter.summary().all as any).input).toBe(2000);
  });
+ it('prices an individual Codex session on the same Bedrock account without attaching it to a team conversation',()=>{
+  store.db.prepare('DELETE FROM team_members').run();
+  meter.record(sid,jid,'solo','global.openai.gpt-6.2-sol','amazon-bedrock-runtime',tokens,tokens,new Date().toISOString(),true);
+  expect((meter.summary().all as any).samples).toBe(1);
+  expect(meter.summary('team1').conversation).toMatchObject({samples:0});
+  expect(meter.summary(undefined,sid).conversation).toMatchObject({samples:1,usd:expect.closeTo(.00239,8)});
+ });
  it('does not price ChatGPT subscription usage or invent rates for unknown models',()=>{
   const ts=new Date().toISOString();meter.record(sid,jid,'plus','global.openai.gpt-6.2-sol','openai',tokens,tokens,ts,true);expect((meter.summary().all as any).samples).toBe(0);
   meter.record(sid,jid,'unknown','openai.future','amazon-bedrock-runtime',tokens,tokens,ts,true);expect((meter.summary().all as any).unpriced).toBe(1);
@@ -57,11 +64,19 @@ describe('Team quota accounts',()=>{
   const path=join(root,'agy');mkdirSync(path);writeFileSync(join(path,'antigravity-oauth-token'),JSON.stringify({token:{access_token:'fixture-team-token'},id_token_email:'team@example.com'}));
   const get=vi.fn(async()=>({available:true,models:[],defaultModel:'',fetchedAt:Date.now()}));
   const profiles={get,description:{agyDataDir:path}} as unknown as TeamProfiles;
-  const fetcher=vi.fn(async(url:string,options:any)=>{expect(options.headers.Authorization).toBe('Bearer fixture-team-token');expect(options.headers['User-Agent']).toBe('antigravity');return new Response(JSON.stringify(url.endsWith('loadCodeAssist')?{currentTier:{name:'Antigravity',id:'free-tier'}}:{buckets:[{modelId:'gemini-a',tokenType:'WTUS',remainingFraction:0,resetTime:'2026-12-16T17:11:43Z'}]}));});vi.stubGlobal('fetch',fetcher);
-  const reader=new TeamUsageReader({profiles,agentPath:'/bin',scratchDir:root},meter);
+  const cursorAuth=join(root,'cursor-auth.json');writeFileSync(cursorAuth,JSON.stringify({accessToken:'fixture-cursor-token'}));
+  const fetcher=vi.fn(async(url:string,options:any)=>{
+    if(String(url).includes('DashboardService')){
+      expect(options.headers.Authorization).toBe('Bearer fixture-cursor-token');
+      return new Response(JSON.stringify(String(url).endsWith('GetPlanInfo')?{planInfo:{planName:'Plus'}}:{billingCycleEnd:'1798227622735',planUsage:{totalPercentUsed:14.23,autoPercentUsed:14.23},displayMessage:"You've used 14% of your included usage"}));
+    }
+    expect(options.headers.Authorization).toBe('Bearer fixture-team-token');expect(options.headers['User-Agent']).toBe('antigravity');return new Response(JSON.stringify(url.endsWith('loadCodeAssist')?{currentTier:{name:'Antigravity',id:'free-tier'}}:{buckets:[{modelId:'gemini-a',tokenType:'WTUS',remainingFraction:0,resetTime:'2026-12-16T17:11:43Z'}]}));
+  });vi.stubGlobal('fetch',fetcher);
+  const reader=new TeamUsageReader({profiles,agentPath:'/bin',scratchDir:root,cursorAuth},meter);
   const data=await reader.get();expect((data.usage.find(a=>a.agent==='antigravity') as any).account).toBe('team@example.com');expect(data.usage.find(a=>a.agent==='kiro')!.meters[0]!.usedPercent).toBe(39.2);
-  expect(JSON.stringify(data)).not.toContain('fixture-team-token');await expect(reader.assertAgyAvailable()).rejects.toThrow('used its weekly quota');
-  await reader.get();expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(data.usage.find(a=>a.agent==='cursor')).toMatchObject({ok:true,plan:'Plus'});expect(data.usage.find(a=>a.agent==='cursor')!.meters[0]).toMatchObject({label:'Included usage',usedPercent:14.2});
+  expect(JSON.stringify(data)).not.toContain('fixture-team-token');expect(JSON.stringify(data)).not.toContain('fixture-cursor-token');await expect(reader.assertAgyAvailable()).rejects.toThrow('used its weekly quota');
+  await reader.get();expect(fetcher).toHaveBeenCalledTimes(4);
  });
 });
 

@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process';
-import { RpcPeer } from './agents/rpc.js';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 /**
- * Plan usage for the three agents, read with each CLI's own account commands (none of them runs the model):
- * Kiro `/usage`, Antigravity `/usage` (print mode, JSON) and Codex app-server `account/rateLimits/read`.
+ * Plan usage for the signed-in agents, read without running a model:
+ * Kiro `/usage`, Cursor DashboardService period usage, and Codex Bedrock spend notes.
  * Cached for two minutes; `fresh` forces a re-read.
  */
 export interface UsageMeter {
@@ -13,7 +15,7 @@ export interface UsageMeter {
   resetsAt?: string | null;
 }
 export interface AgentUsage {
-  agent: 'kiro' | 'antigravity' | 'codex';
+  agent: 'kiro' | 'antigravity' | 'codex' | 'cursor';
   ok: boolean;
   plan?: string | null;
   meters: UsageMeter[];
@@ -70,10 +72,56 @@ export function parseCodex(r: any): Omit<AgentUsage, 'checkedAt'> {
   const blocked = rl.rateLimitReachedType || r?.ordinaryUsageAllowed === false ? (r?.rateLimitUpsell?.title ?? 'Limit reached') : null;
   return { agent: 'codex', ok: true, plan: rl.planType ?? null, meters, note: [blocked, credits].filter(Boolean).join(' · ') || null };
 }
+function epochMs(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function usedPercent(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
+}
+export function cursorAuthFile(path = process.env.CURSOR_AUTH_FILE): string {
+  return path || join(homedir(), '.config/cursor/auth.json');
+}
+/** Cursor Plus/Pro included usage from GetCurrentPeriodUsage, plus the plan name when GetPlanInfo succeeds. */
+export function parseCursor(period: any, plan?: any): Omit<AgentUsage, 'checkedAt'> {
+  const usage = period?.planUsage;
+  const total = usedPercent(usage?.totalPercentUsed);
+  if (total === null) return { agent: 'cursor', ok: false, meters: [], error: 'no usage data in the answer' };
+  const resetMs = epochMs(period?.billingCycleEnd) || epochMs(plan?.planInfo?.includedUsageResetsAt) || epochMs(plan?.planInfo?.billingCycleEnd);
+  const resetsAt = resetMs ? new Date(resetMs).toISOString() : null;
+  const meters: UsageMeter[] = [{ label: 'Included usage', usedPercent: total, detail: typeof period?.displayMessage === 'string' ? period.displayMessage : undefined, resetsAt }];
+  const auto = usedPercent(usage?.autoPercentUsed);
+  const api = usedPercent(usage?.apiPercentUsed);
+  if (auto !== null) meters.push({ label: 'Auto models', usedPercent: auto, resetsAt });
+  if (api !== null) meters.push({ label: 'API models', usedPercent: api, resetsAt });
+  const planName = typeof plan?.planInfo?.planName === 'string' ? plan.planInfo.planName : null;
+  return { agent: 'cursor', ok: true, plan: planName, meters, note: typeof period?.displayMessage === 'string' ? period.displayMessage : null };
+}
+export async function readCursorUsage(authFile = cursorAuthFile()): Promise<Omit<AgentUsage, 'checkedAt'>> {
+  let token = '';
+  try {
+    const auth = JSON.parse(readFileSync(authFile, 'utf8'));
+    if (typeof auth?.accessToken === 'string') token = auth.accessToken;
+  } catch {}
+  if (!token) throw new Error('Cursor is not signed in');
+  const post = async (method: string) => {
+    const response = await fetch(`https://api2.cursor.sh/aiserver.v1.DashboardService/${method}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1' },
+      body: '{}',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (response.status === 401 || response.status === 403) throw new Error('Cursor login expired; run cursor-agent login');
+    if (!response.ok) throw new Error(`Cursor usage query returned HTTP ${response.status}`);
+    return response.json();
+  };
+  const [period, plan] = await Promise.all([post('GetCurrentPeriodUsage'), post('GetPlanInfo').catch(() => null)]);
+  return parseCursor(period, plan);
+}
 export class UsageReader {
   private cache: { at: number; value: AgentUsage[] } | null = null;
   private inflight: Promise<AgentUsage[]> | null = null;
-  constructor(private opts: { agentPath: string; scratchDir: string }) {}
+  constructor(private opts: { agentPath: string; scratchDir: string; cursorAuth?: string }) {}
   get(fresh = false): Promise<AgentUsage[]> {
     if (!fresh && this.cache && Date.now() - this.cache.at < 120_000) return Promise.resolve(this.cache.value);
     return (this.inflight ??= this.read()
@@ -92,18 +140,8 @@ export class UsageReader {
     };
     return Promise.all([
       safe('kiro', async () => parseKiro(await usageCommand('kiro-cli', ['chat', '--no-interactive', '/usage'], this.opts.scratchDir, env))),
-      safe('antigravity', async () => parseAgy(await usageCommand('agy', ['-p', '/usage', '--output-format', 'json'], this.opts.scratchDir, env))),
-      safe('codex', async () => {
-        const peer = new RpcPeer('codex', ['app-server'], { cwd: this.opts.scratchDir, path: this.opts.agentPath, jsonrpcField: false });
-        try {
-          await peer.request('initialize', { clientInfo: { name: 'companion_coding', title: 'Companion Coding', version: '0.1.0' }, capabilities: null });
-          peer.notifyPeer('initialized');
-          const timeout = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Codex did not answer in 20 s')), 20_000).unref());
-          return parseCodex(await Promise.race([peer.request('account/rateLimits/read', null), timeout]));
-        } finally {
-          await peer.kill(1000);
-        }
-      }),
+      safe('cursor', async () => readCursorUsage(cursorAuthFile(this.opts.cursorAuth))),
+      safe('codex', async () => ({ agent: 'codex' as const, ok: true, plan: 'Amazon Bedrock', meters: [], note: 'Dollar estimates use the same Amazon Bedrock rates as Team.' })),
     ]);
   }
 }

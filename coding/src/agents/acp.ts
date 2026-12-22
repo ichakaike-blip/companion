@@ -1,7 +1,7 @@
 import { HttpError } from '../projects.js';
 import { RpcPeer } from './rpc.js';
 import { BUILD_CMD, type Adapter, type TurnContext, type TurnResult } from './types.js';
-import { clip } from '../sanitize.js';
+import { clip, redact } from '../sanitize.js';
 import { readFileSync } from 'node:fs';
 
 /** Pulls a short human-readable detail out of an ACP tool call / update. */
@@ -54,7 +54,7 @@ export function acpKind(kind: unknown, toolName?: string): string {
  */
 export class AcpAdapter implements Adapter {
   constructor(
-    readonly id: 'kiro' | 'antigravity',
+    readonly id: 'kiro' | 'antigravity' | 'cursor',
     readonly name: string,
     private cmd: string,
     private args: string[],
@@ -156,10 +156,12 @@ export class AcpAdapter implements Adapter {
       const canLoad = Boolean(init?.agentCapabilities?.loadSession);
       const canImage = Boolean(init?.agentCapabilities?.promptCapabilities?.image);
       const mcpServers = ctx.mcpServers ?? [];
+      let modelConfig: string | undefined;
       if (ctx.agentSessionId && canLoad) {
         replaying = true;
         try {
-          await peer.request('session/load', { sessionId: ctx.agentSessionId, cwd: ctx.cwd, mcpServers });
+          const loaded:any = await peer.request('session/load', { sessionId: ctx.agentSessionId, cwd: ctx.cwd, mcpServers });
+          modelConfig = loaded?.configOptions?.find((c:any)=>c.category==='model'||c.id==='model')?.id;
           sessionId = ctx.agentSessionId;
         } catch (e) {
           ctx.emit('tool', { id: 'resume', title: 'Could not resume the earlier conversation; starting a new one', status: 'info', detail: clip((e as Error).message, 300) });
@@ -171,12 +173,18 @@ export class AcpAdapter implements Adapter {
       }
       if (!sessionId) {
         const s: any = await peer.request('session/new', { cwd: ctx.cwd, mcpServers });
+        modelConfig = s?.configOptions?.find((c:any)=>c.category==='model'||c.id==='model')?.id;
         sessionId = String(s?.sessionId ?? '');
         if (!sessionId) throw new Error('agent returned no session id');
       }
       ctx.setAgentSessionId(sessionId);
+      if (this.id === 'cursor') {
+        // Cursor can edit files without issuing an ACP permission request in agent mode.
+        await peer.request('session/set_mode', { sessionId, modeId: ctx.mode === 'ask' ? 'ask' : 'agent' });
+      }
       try {
-        await peer.request('session/set_model', { sessionId, modelId: ctx.model });
+        if (this.id === 'cursor' && modelConfig) await peer.request('session/set_config_option',{sessionId,configId:modelConfig,value:ctx.model});
+        else await peer.request('session/set_model', { sessionId, modelId: ctx.model });
       } catch (e) {
         // No silent fallback to another model.
         return { status: 'failed', error: `${this.name} rejected model "${ctx.model}": ${clip((e as Error).message, 300)}` };
@@ -228,7 +236,10 @@ export class AcpAdapter implements Adapter {
     } catch (e) {
       if (cancelled || ctx.signal.aborted) return { status: 'cancelled' };
       const tail = peer.stderr().split('\n').filter(Boolean).slice(-3).join(' | ');
-      return { status: 'failed', error: clip(`${(e as Error).message}${tail ? ` — ${tail}` : ''}`, 600) };
+      const rpc = (e as {data?:{code?:number;data?:unknown}}).data;
+      const diagnostic = rpc ? JSON.stringify({code:rpc.code,data:rpc.data},(key,value) =>
+        /token|password|secret|authorization|cookie|private.key|api.key|prompt|headers/i.test(key) ? '[redacted]' : value) : '';
+      return {status:'failed',error:clip(redact([(e as Error).message,diagnostic,tail].filter(Boolean).join(' — ')),2000)};
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       await peer.kill(2000);

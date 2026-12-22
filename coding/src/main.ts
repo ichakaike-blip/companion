@@ -15,8 +15,8 @@ import type { Server } from 'node:http';
 import { Delegations, delegateScript } from './delegate.js';
 import { BedrockUsage } from './bedrock-usage.js';
 import { TeamUsageReader } from './team-usage.js';
-import { Teams } from './teams.js';
-import { teamProfiles } from './team-profile.js';
+import { Teams, INDIVIDUAL_SLOTS } from './teams.js';
+import { sessionRuntime, teamProfiles } from './team-profile.js';
 import { UsageReader } from './usage.js';
 import { NtfyNotifier, notifyConfigProblem } from './notify.js';
 
@@ -24,8 +24,10 @@ const cfg = loadConfig();
 process.env.PATH = cfg.agentPath; // git, tailscale, flock and the agent CLIs resolve from here
 const store = new Store(join(cfg.stateDir, 'coding.db'));
 const projects = new Projects(cfg);
-const catalog = new ModelCatalog(cfg.agentPath);
+const profiles = teamProfiles(cfg.agentPath, cfg.stateDir);
+const catalog = new ModelCatalog(cfg.agentPath, 10 * 60_000, profiles.runtime('codex'));
 const adapters = {
+  cursor: new AcpAdapter('cursor', 'Cursor', 'cursor-agent', ['acp','--trust']),
   kiro: new AcpAdapter('kiro', 'Kiro', 'kiro-cli', ['acp', '--agent-engine', 'v2']),
   antigravity: new AcpAdapter('antigravity', 'Antigravity', 'agy', ['acp'], true),
   codex: new CodexAdapter('codex'),
@@ -37,14 +39,13 @@ let ownerKnown: string | null = null;
 const distDir = dirname(fileURLToPath(import.meta.url));
 let delegations: Delegations | null = null;
 let teams: Teams | undefined;
-const profiles = teamProfiles(cfg.agentPath, cfg.stateDir);
 const runner = new JobRunner(store, adapters, {
   beforeStart: async (s) => {if(s.agent==='antigravity'&&teams?.forSession(s.id))await teamUsage.assertAgyAvailable();},
   canStart: (s, running) => teams?.canStart(s, running, cfg.maxJobs) ?? true,
-  runtimeFor: (s) => teams?.forSession(s.id) ? profiles.runtime(s.agent) : undefined,
+  runtimeFor: (s) => sessionRuntime(s, teams, profiles),
   actionAllowed: (s, kind, command) => teams?.actionAllowed(s, kind, command) ?? true,
   waitForAction: (s,kind,command,signal) => teams?.waitForAction(s,kind,command,signal) ?? Promise.resolve(true),
-  maxJobs: cfg.maxJobs,
+  maxJobs: cfg.maxJobs + INDIVIDUAL_SLOTS,
   agentPath: cfg.agentPath,
   emulatorLock: cfg.emulatorLock,
   assertCwd,
@@ -94,7 +95,7 @@ if (tailnetAddr) {
   console.log(`companion-coding tailnet listener on http://${tailnetAddr.host}:${tailnetAddr.port} (identity via tailscale whois)`);
 }
 // Warm the model lists so the first page load doesn't wait on three CLIs.
-for (const a of ['kiro', 'codex', 'antigravity'] as const) void catalog.get(a);
+for (const a of ['kiro', 'codex', 'cursor'] as const) void catalog.get(a);
 void getOwner().then(
   (o) => ((ownerKnown = o), console.log(`owner: ${o}`)),
   (e) => console.error(`owner lookup failed: ${e.message}`),

@@ -7,6 +7,7 @@ import '../ui/widgets.dart';
 import 'client.dart';
 import 'coding_widgets.dart';
 import 'controller.dart';
+import 'team_usage_panel.dart';
 import 'endpoint_sheet.dart';
 import 'models.dart';
 import 'results_screen.dart';
@@ -156,7 +157,7 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
       SizedBox(width:12),
       Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text('Team',style:TextStyle(fontSize:18,fontWeight:FontWeight.w600)),
-        Text('AGY · Kiro · Codex'),
+        Text('AGY · Kiro or Cursor · Codex'),
       ])),
       Icon(Icons.chevron_right),
     ]),
@@ -285,6 +286,13 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
             ],
           ),
           if (c.usageError != null) Text('Couldn\'t read usage: ${c.usageError}', style: AppText.label),
+          if (c.gpt != null) ...[
+            const SizedBox(height: 12),
+            Text('GPT · Amazon Bedrock', style: AppText.cardLabel),
+            Text('${bedrockCost(c.gpt!['month'])} estimated this month (UTC)', style: AppText.label),
+            Text('Today: ${bedrockCost(c.gpt!['today'])}', style: AppText.label),
+            if (c.gpt!['note'] != null) Text('${c.gpt!['note']}', style: AppText.caption),
+          ],
           for (final a in u) ...[
             const SizedBox(height: 12),
             Text([a.name, ?a.plan].join(' · '), style: AppText.cardLabel),
@@ -322,7 +330,7 @@ class CodingScreenState extends State<CodingScreen> with WidgetsBindingObserver 
                     if (m.detail != null || m.resetsAt != null)
                       Padding(
                         padding: const EdgeInsets.only(top: 2),
-                        child: Text([if (a.agent == 'kiro') ?m.detail, if (m.resetsAt != null) 'resets ${_when(m.resetsAt!)}'].join(' · '), style: AppText.caption),
+                        child: Text([if (a.agent == 'kiro' || a.agent == 'cursor') ?m.detail, if (m.resetsAt != null) 'resets ${_when(m.resetsAt!)}'].join(' · '), style: AppText.caption),
                       ),
                   ],
                 ),

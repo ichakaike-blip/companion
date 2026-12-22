@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { makeHarness, waitFor, type Harness } from './helpers.js';
-import { parseAgy, parseCodex, parseKiro } from '../src/usage.js';
+import { parseAgy, parseCodex, parseCursor, parseKiro } from '../src/usage.js';
 import { safeName } from '../src/uploads.js';
 let h: Harness;
 beforeAll(async () => {
@@ -17,6 +17,11 @@ type S = { id: string };
 const model = (agent: string) => (agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5');
 const newSession = async (body: Record<string, unknown>) => {
   const agent = (body.agent as string) ?? 'kiro';
+  // Existing AGY sessions remain readable and steerable after removal from the picker.
+  if (agent === 'antigravity') {
+    const project = String(body.project);
+    return h.store.createSession({project,agent,model:model(agent),title:'Existing AGY',mode:body.mode==='auto'?'auto':'ask',cwd:h.cfg.projectsRoot+'/'+project,worktree_branch:null,base_branch:null});
+  }
   const r = await h.call('POST', '/api/sessions', { body: { agent, model: model(agent), mode: 'ask', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as S;
@@ -60,6 +65,22 @@ describe('attachments', () => {
     const job = h.store.getJob(r.body.job.id)!;
     expect(job.prompt).toContain('Have a look at the attached file.');
     expect(job.prompt).toMatch(/spec\.pdf \(PDF; no text layer found/);
+  });
+  it('accepts MP3 and MP4 files and lists their saved paths for the agent', async () => {
+    const s = await newSession({ project: 'alpha' });
+    const mp3 = Buffer.from('ID3fake-mp3-bytes');
+    const mp4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypisom'), Buffer.alloc(12)]);
+    const r = await post(s.id, { prompt: 'use these', attachments: [{ name: 'voice.mp3', mime: 'audio/mpeg', data: mp3.toString('base64') }, { name: 'clip.mp4', mime: 'video/mp4', data: mp4.toString('base64') }] });
+    expect(r.status, r.text).toBe(202);
+    await finished(r.body.job.id);
+    const job = h.store.getJob(r.body.job.id)!;
+    expect(job.prompt).toMatch(/voice\.mp3 \(audio\/mpeg file\)/);
+    expect(job.prompt).toMatch(/clip\.mp4 \(video\/mp4 file\)/);
+    const user = h.store.eventsAfter(s.id, 0).find((e) => e.job_id === r.body.job.id && e.type === 'user')!;
+    expect(JSON.parse(user.data).attachments).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'voice.mp3', kind: 'audio' }),
+      expect.objectContaining({ name: 'clip.mp4', kind: 'video' }),
+    ]));
   });
   it('rejects executables, too many files, bad base64 and oversize messages', async () => {
     const s = await newSession({ project: 'alpha' });
@@ -153,9 +174,9 @@ describe('ask another agent', () => {
     const servers = JSON.parse(text(s.id, j.id).replace(/^.*MCP:/, ''));
     expect(servers).toEqual([{ name: 'companion', env: ['COMPANION_DELEGATE_URL', 'COMPANION_DELEGATE_JOB', 'COMPANION_DELEGATE_TOKEN', 'COMPANION_DELEGATE_AGENTS'] }]);
   });
-  it('Kiro asks Antigravity: approval for the hand-off, a new session in the same checkout, the reply comes back', async () => {
+  it('Kiro asks Cursor: approval for the hand-off, a new session in the same checkout, the reply comes back', async () => {
     const s = await newSession({ project: 'alpha' });
-    const j = (await post(s.id, { prompt: 'DELEGATE antigravity fix the pills' })).body.job;
+    const j = (await post(s.id, { prompt: 'DELEGATE cursor fix the pills' })).body.job;
     const a = await waitFor(() => h.store.pendingApprovals(s.id).find((x) => x.job_id === j.id));
     expect(a.kind).toBe('delegate');
     expect(a.risk).toBe('medium');
@@ -163,19 +184,19 @@ describe('ask another agent', () => {
     expect(await finished(j.id)).toBe('completed');
     const out = text(s.id, j.id);
     expect(out).toContain('TOOL:ok');
-    expect(out).toContain('agent: antigravity');
+    expect(out).toContain('agent: cursor');
     expect(out).toContain('status: completed');
     expect(out).toContain('echo: fix the pills');
     const child = h.store.listSessions(50).find((x) => x.title === 'From Kiro: fix the pills')!;
-    expect(child).toMatchObject({ agent: 'antigravity', project: 'alpha', mode: 'ask' });
+    expect(child).toMatchObject({ agent: 'cursor', project: 'alpha', mode: 'ask' });
     expect(child.cwd).toBe(h.store.getSession(s.id)!.cwd);
     // The parent transcript links the child session.
     const link = h.store.eventsAfter(s.id, 0).find((e) => e.type === 'tool' && JSON.parse(e.data).delegate);
-    expect(JSON.parse(link!.data).delegate).toEqual({ session_id: child.id, agent: 'antigravity' });
+    expect(JSON.parse(link!.data).delegate).toEqual({ session_id: child.id, agent: 'cursor' });
   });
   it('in Approve for me the hand-off runs without asking, even with the parent writing the same checkout', async () => {
     const s = await newSession({ project: 'beta', mode: 'auto' });
-    const j = (await post(s.id, { prompt: 'DELEGATE antigravity write the docs' })).body.job;
+    const j = (await post(s.id, { prompt: 'DELEGATE cursor write the docs' })).body.job;
     expect(await finished(j.id)).toBe('completed');
     expect(text(s.id, j.id)).toContain('status: completed');
     expect(h.store.pendingApprovals(s.id)).toHaveLength(0);
@@ -189,7 +210,7 @@ describe('ask another agent', () => {
           x.resume();
           res(x.statusCode ?? 0);
         });
-        r.end('{"agent":"antigravity","prompt":"x"}');
+        r.end('{"agent":"cursor","prompt":"x"}');
       });
     expect(await call({})).toBe(401);
     expect(await call({ 'x-delegate-job': '00000000-0000-0000-0000-000000000000', 'x-delegate-token': 'a'.repeat(48) })).toBe(401);
@@ -234,5 +255,17 @@ describe('usage parsing', () => {
       ['Short window (5-hour)', 0],
       ['Weekly window (7-day)', 100],
     ]);
+  });
+  it('reads Cursor included usage and the plan name', () => {
+    const u = parseCursor(
+      { billingCycleEnd: '1798227622735', planUsage: { totalPercentUsed: 14.23076923076923, autoPercentUsed: 14.23076923076923 }, displayMessage: "You've used 14% of your included usage" },
+      { planInfo: { planName: 'Plus' } },
+    );
+    expect(u).toMatchObject({ ok: true, plan: 'Plus', note: "You've used 14% of your included usage" });
+    expect(u.meters.map((m) => [m.label, m.usedPercent, m.resetsAt])).toEqual([
+      ['Included usage', 14.2, '2026-12-25T19:40:22.735Z'],
+      ['Auto models', 14.2, '2026-12-25T19:40:22.735Z'],
+    ]);
+    expect(parseCursor({}).ok).toBe(false);
   });
 });

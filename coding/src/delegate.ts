@@ -12,8 +12,8 @@ import { clip, redact } from './sanitize.js';
  * it only works while that job runs. Delegated sessions never get the tool themselves (no chains or loops), use
  * the parent's permission mode, and their approvals show up for the owner like any other session.
  */
-const NAMES: Record<AgentId, string> = { kiro: 'Kiro', antigravity: 'Antigravity', codex: 'Codex' };
-const ACP: AgentId[] = ['kiro', 'antigravity'];
+const NAMES: Record<AgentId, string> = { cursor: 'Cursor', kiro: 'Kiro', antigravity: 'Antigravity', codex: 'Codex' };
+const ACP: AgentId[] = ['kiro', 'antigravity', 'cursor'];
 export class Delegations {
   private tokens = new Map<string, Buffer>();
   constructor(
@@ -28,7 +28,7 @@ export class Delegations {
     const tok = randomBytes(24);
     this.tokens.set(jobId, tok);
     const team = this.opts.teams?.forSession(s.id);
-    const others = team && this.opts.teams!.isChat(team.id) ? ['kiro','codex'] : team ? ['kiro'] : (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent);
+    const others = team && this.opts.teams!.isChat(team.id) ? [team.executor,'codex'] : team ? [team.executor] : (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent && a !== 'antigravity');
     return [
       {
         name: 'companion',
@@ -61,7 +61,7 @@ export class Delegations {
     const parentJob = this.store.getJob(parentJobId)!;
     const parent = this.store.getSession(parentJob.session_id)!;
     const agent = b?.agent as AgentId;
-    if (!(agent in NAMES) || agent === parent.agent) throw new HttpError(400, `agent must be one of ${(Object.keys(NAMES) as AgentId[]).filter((a) => a !== parent.agent).join(', ')}`);
+    if (!Object.hasOwn(NAMES,agent) || agent === 'antigravity' || agent === parent.agent) throw new HttpError(400, `agent must be one of ${(Object.keys(NAMES) as AgentId[]).filter((a) => a !== parent.agent && a !== 'antigravity').join(', ')}`);
     if (typeof b?.prompt !== 'string' || !b.prompt.trim()) throw new HttpError(400, 'prompt is required');
     if (b.prompt.length > 20_000) throw new HttpError(413, 'prompt too long');
     let team = this.opts.teams?.forSession(parent.id);
@@ -72,19 +72,25 @@ export class Delegations {
         this.store.addEvent(parent.id,parentJobId,'review_request',{text:b.prompt.trim()});
         return {agent,status:'scheduled',reply:'Codex will review once you finish this turn. Do not wait or repeat the results. End with TEAM_TURN: REVIEW for review only, or TEAM_TURN: WORK for completed implementation.'};
       }
-      if (agent !== 'kiro' || parent.agent !== 'antigravity') throw new HttpError(400, 'Team coordinator delegates implementation only to Kiro; Codex review is automatic');
-      if (this.opts.teams!.members(team.id).some((s) => s.role === 'kiro' && this.store.jobsForSession(s.id).some((j) => j.status === 'queued' || j.status === 'running'))) throw new HttpError(409, 'Wait for the current Kiro worker before starting another');
+      if (agent !== team.executor || parent.agent !== 'antigravity') throw new HttpError(400, `Team coordinator delegates implementation only to ${NAMES[team.executor]}; Codex review is automatic`);
     }
     const cat = await (team ? this.opts.teams!.profiles.get(agent) : this.catalog.get(agent));
     if (!cat.available) throw new HttpError(503, `${NAMES[agent]} is not available: ${cat.reason ?? 'unknown reason'}`);
     if (this.store.getJob(parentJobId)?.status !== 'running') throw new HttpError(409, 'The asking turn has ended');
-    if (team && this.opts.teams!.members(team.id).filter((s) => s.role === 'kiro' && this.store.delegation(s.id)?.parent_job_id === parentJobId).length >= 12) throw new HttpError(409, 'Worker task limit reached for this pass');
-    if (team && this.opts.teams!.members(team.id).some((s) => s.role === 'kiro' && this.store.jobsForSession(s.id).some((j) => j.status === 'queued' || j.status === 'running'))) throw new HttpError(409, 'Wait for the current Kiro worker');
+    if (team && this.opts.teams!.members(team.id).filter((s) => ['kiro','cursor'].includes(s.role) && this.store.delegation(s.id)?.parent_job_id === parentJobId).length >= 12) throw new HttpError(409, 'Worker task limit reached for this pass');
+    if (team) {
+      const busy = this.opts.teams!.members(team.id).filter(s =>
+        ['kiro','cursor'].includes(s.role) && this.store.jobsForSession(s.id).some(j => ['queued','running'].includes(j.status)));
+      const limit = agent === 'kiro' ? 5 : 1;
+      if (busy.length >= limit) throw new HttpError(409, 'Worker concurrency limit reached. Wait for a worker to finish.');
+    }
     if (team) team = this.opts.teams!.get(team.id);
     const last = this.store.getPref(`last_model:${agent}`);
-    const requested = b.model ?? (team ? team.kiro_model : undefined);
+    if (team && agent !== team.executor) throw new HttpError(409, 'Team executor changed');
+    const selectedModel = team?.executor === 'cursor' ? team.cursor_model : team?.kiro_model;
+    const requested = b.model ?? selectedModel;
     if (requested !== undefined && (typeof requested !== 'string' || !cat.models.some((m) => m.id === requested))) throw new HttpError(400, 'model is not offered by the selected agent');
-    if (team && requested !== team.kiro_model) throw new HttpError(400, 'Use the Kiro model selected for this team run');
+    if (team && requested !== selectedModel) throw new HttpError(400, 'Use the executor model selected for this team run');
     const model = requested ?? (last && cat.models.some((m) => m.id === last) ? last : cat.defaultModel);
     const child = this.store.createSession({
       project: parent.project,
@@ -96,7 +102,7 @@ export class Delegations {
       worktree_branch: parent.worktree_branch,
       base_branch: parent.base_branch,
     });
-    if (team) this.opts.teams!.attach(team.id, child.id, 'kiro');
+    if (team) this.opts.teams!.attach(team.id, child.id, agent);
     const job = this.runner().enqueue(child, b.prompt, false, { delegated: true });
     this.store.addDelegation({ child_session_id: child.id, child_job_id: job.id, parent_session_id: parent.id, parent_job_id: parentJob.id });
     this.store.addEvent(parent.id, parentJob.id, 'tool', {
@@ -113,11 +119,12 @@ export class Delegations {
     const parentJob = this.store.getJob(parentJobId)!;
     if (!d || d.parent_session_id !== parentJob.session_id) throw new HttpError(404, 'no such delegated session for this conversation');
     const wait = Math.max(0, Math.min(600, Number(waitSeconds ?? 90) || 0)) * 1000;
-    const done = () => ['completed', 'failed', 'cancelled', 'interrupted'].includes(String(this.store.getJob(d.child_job_id)?.status));
+    const current = () => this.store.getJob(this.store.delegation(childSessionId)?.child_job_id ?? d.child_job_id)!;
+    const done = () => ['completed', 'failed', 'cancelled', 'interrupted'].includes(String(current().status));
     const t0 = Date.now();
     while (!done() && Date.now() - t0 < wait && this.store.getJob(parentJobId)?.status === 'running') await new Promise((r) => setTimeout(r, 500));
     const s = this.store.getSession(childSessionId)!;
-    const job = this.store.getJob(d.child_job_id)!;
+    const job = current();
     const reply = this.store
       .eventsAfter(s.id, 0, 20000)
       .filter((e) => e.job_id === job.id && e.type === 'assistant')

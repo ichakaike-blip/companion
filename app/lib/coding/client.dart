@@ -154,6 +154,9 @@ class CodingClient {
   Future<Map<String, dynamic>> voice(String id, Map<String, dynamic> body) async =>
       _map(await _call("POST", "/api/sessions/${Uri.encodeComponent(id)}/voice", body: body, timeout: const Duration(seconds: 35)));
 
+  Future<Map<String, dynamic>> teamVoice(String? id, Map<String, dynamic> body) async =>
+      _map(await _call("POST", "/api/teams/${Uri.encodeComponent(id ?? 'draft')}/voice", body: body, timeout: const Duration(seconds: 35)));
+
   Future<Map<String, dynamic>> teamConfig() async => _map(await _call('GET', '/api/teams/config', timeout: const Duration(seconds: 60)));
   Future<List<Map<String, dynamic>>> teamRuns() async => _items(await _call('GET', '/api/teams'), 'runs');
   Future<Map<String, dynamic>> teamRun(String id) async => _map(await _call('GET', '/api/teams/${Uri.encodeComponent(id)}'));
@@ -234,10 +237,13 @@ class CodingClient {
     return SentMessage(Job.fromJson(_map(m['job'])), m['steered'] is String ? m['steered'] as String : null);
   }
 
-  /// Plan usage for Kiro, Antigravity and Codex, read on the VM from each CLI's account commands.
-  Future<List<AgentUsage>> usage({bool fresh = false}) async => [
-    for (final u in _items(await _call('GET', fresh ? '/api/usage?fresh=1' : '/api/usage', timeout: const Duration(seconds: 60)), 'usage')) AgentUsage.fromJson(u),
-  ];
+  /// Plan meters plus the same Amazon Bedrock GPT estimate shown in Team.
+  /// [sessionId] prices that individual chat alongside the month and today totals.
+  Future<({List<AgentUsage> agents, Map<String, dynamic>? gpt})> usage({bool fresh = false, String? sessionId}) async {
+    final body = _map(await _call('GET', '/api/usage', query: {if (fresh) 'fresh': '1', 'session': ?sessionId}, timeout: const Duration(seconds: 60)));
+    final gpt = body['gpt'];
+    return (agents: [for (final u in _items(body, 'usage')) AgentUsage.fromJson(u)], gpt: gpt is Map ? gpt.cast<String, dynamic>() : null);
+  }
 
   Future<void> cancelJob(String jobId) => _call('POST', '/api/jobs/${Uri.encodeComponent(jobId)}/cancel', body: const {});
 

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TeamProfiles } from './team-profile.js';
-import { parseKiro, usageCommand, type AgentUsage, type UsageMeter } from './usage.js';
+import { parseKiro, readCursorUsage, usageCommand, type AgentUsage, type UsageMeter } from './usage.js';
 import type { BedrockUsage } from './bedrock-usage.js';
 import { HttpError } from './projects.js';
 import { childEnv } from './sanitize.js';
@@ -26,7 +26,7 @@ export function parseTeamQuota(quota:any,tier:any,email:string):Omit<AgentUsage,
 export class TeamUsageReader {
   private cache:{at:number;value:AgentUsage[]}|null=null;
   private inflight:Promise<AgentUsage[]>|null=null;
-  constructor(private options:{profiles:TeamProfiles;agentPath:string;scratchDir:string},readonly cost:BedrockUsage){}
+  constructor(private options:{profiles:TeamProfiles;agentPath:string;scratchDir:string;cursorAuth?:string},readonly cost:BedrockUsage){}
   async get(fresh=false,teamId?:string){
     const quotas=await this.quotas(fresh);
     await this.cost.backfill();
@@ -65,6 +65,7 @@ export class TeamUsageReader {
         const [quota,tier]=await Promise.all([request('retrieveUserQuota'),request('loadCodeAssist')]);
         return parseTeamQuota(quota,tier,String(auth.id_token_email??'Team AGY'));
       }),
+      safe('cursor',async()=>readCursorUsage(this.options.cursorAuth)),
     ]);
   }
 }

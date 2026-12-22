@@ -40,7 +40,7 @@ export interface TurnResult {
 }
 
 export interface Adapter {
-  id: 'codex' | 'kiro' | 'antigravity';
+  id: 'codex' | 'kiro' | 'antigravity' | 'cursor';
   name: string;
   run(ctx: TurnContext): Promise<TurnResult>;
 }

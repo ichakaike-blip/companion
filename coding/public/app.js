@@ -48,6 +48,7 @@
     drawerOpen: false,
     pendingFiles: [],
     usage: null,
+    gpt: null,
     usageLoading: false,
     form: {
       project: '',
@@ -775,6 +776,7 @@
     }
     closeStream();
     state.activeSessionId = sessionId;
+    void loadUsage(false);
     state.activeSession = state.sessions.find((s) => s.id === sessionId) || null;
     state.jobs = [];
     state.events = [];
@@ -1213,6 +1215,25 @@
     });
     updateComposerState();
   }
+  function costLabel(metric) {
+    if (!metric || !metric.samples) return 'No tokens reported';
+    const usd = '$' + Number(metric.usd ?? 0).toFixed(4);
+    return metric.unpriced ? 'Known cost ' + usd + ' + unpriced usage' : usd;
+  }
+  function paintUsageSummary() {
+    const tokens = state.events.findLast((e) => e.type === 'usage' && e.data?.total)?.data.total;
+    const price = state.activeSessionId && state.gpt?.conversation
+      ? costLabel(state.gpt.conversation)
+      : state.gpt?.month
+        ? costLabel(state.gpt.month) + ' this month'
+        : '';
+    const base = tokens ? 'Usage · ' + Number(tokens.totalTokens).toLocaleString() + ' tokens' : 'Usage';
+    $('session-usage').textContent = price ? base + ' · ' + price : base;
+    $('session-breakdown').textContent = [
+      tokens ? ['inputTokens', 'cachedInputTokens', 'outputTokens'].map((k, i) => Number(tokens[k] ?? 0).toLocaleString() + ' ' + ['input', 'cached', 'output'][i]).join(' · ') : '',
+      state.gpt?.today ? 'Today ' + costLabel(state.gpt.today) : '',
+    ].filter(Boolean).join(' · ');
+  }
   function pct(v) {
     return v === null || v === undefined ? '—' : `${Number.isInteger(v) ? v : Number(v).toFixed(1)}% used`;
   }
@@ -1230,8 +1251,22 @@
       dom.usageList.appendChild(el('p', { className: 'usage-sub', text: 'Reading usage…' }));
       return;
     }
+    if (state.gpt) {
+      const gpt = state.gpt;
+      const box = el('div', {}, [
+        el('div', { className: 'usage-agent', text: 'GPT · Amazon Bedrock' }),
+        el('div', { className: 'usage-sub', text: costLabel(gpt.month) + ' estimated this month (UTC)' }),
+        el('div', { className: 'usage-sub', text: 'Today: ' + costLabel(gpt.today) }),
+        state.activeSessionId ? el('div', { className: 'usage-sub', text: 'This chat: ' + costLabel(gpt.conversation) }) : null,
+        el('div', { className: 'usage-sub', text: Number(gpt.month?.input ?? 0).toLocaleString() + ' input · ' + Number(gpt.month?.output ?? 0).toLocaleString() + ' output tokens' }),
+        gpt.unreportedJobs ? el('div', { className: 'usage-sub', text: gpt.unreportedJobs + ' GPT job(s) have no token report.' }) : null,
+        ...(gpt.models || []).map((model) => el('div', { className: 'usage-sub', text: String(model.model).replace(/^(global\.|us\.)?openai\./, '') + ' · $' + Number(model.usd ?? 0).toFixed(4) })),
+        gpt.note ? el('div', { className: 'usage-sub', text: gpt.note }) : null,
+      ]);
+      dom.usageList.appendChild(box);
+    }
     for (const a of state.usage || []) {
-      const name = { kiro: 'Kiro', antigravity: 'Antigravity', codex: 'Codex' }[a.agent] || a.agent;
+      const name = { kiro: 'Kiro', cursor: 'Cursor', antigravity: 'Antigravity', codex: 'Codex' }[a.agent] || a.agent;
       const box = el('div', {}, [el('div', { className: 'usage-agent', text: [name, a.plan].filter(Boolean).join(' · ') })]);
       if (!a.ok) box.appendChild(el('div', { className: 'usage-sub', text: a.error || 'Not available' }));
       for (const m of a.meters || []) {
@@ -1252,20 +1287,31 @@
       dom.usageList.appendChild(box);
     }
   }
+  let usageGeneration = 0;
   async function loadUsage(fresh) {
-    if (state.usageLoading) return;
+    const token = ++usageGeneration;
+    const session = state.activeSessionId;
     state.usageLoading = true;
     dom.btnRefreshUsage.disabled = true;
     renderUsage();
     try {
-      const r = await apiFetch(fresh ? '/api/usage?fresh=1' : '/api/usage', { method: 'GET' });
+      const query = new URLSearchParams();
+      if (fresh) query.set('fresh', '1');
+      if (session) query.set('session', session);
+      const r = await apiFetch('/api/usage?' + query, { method: 'GET' });
+      if (token !== usageGeneration) return;
       state.usage = Array.isArray(r && r.usage) ? r.usage : [];
+      state.gpt = r && r.gpt ? r.gpt : null;
+      paintUsageSummary();
     } catch (err) {
+      if (token !== usageGeneration) return;
       state.usage = [{ agent: 'usage', ok: false, meters: [], error: err instanceof Error ? err.message : 'Could not read usage.' }];
     } finally {
-      state.usageLoading = false;
-      dom.btnRefreshUsage.disabled = false;
-      renderUsage();
+      if (token === usageGeneration) {
+        state.usageLoading = false;
+        dom.btnRefreshUsage.disabled = false;
+        renderUsage();
+      }
     }
   }
 
@@ -1733,9 +1779,7 @@
 
   function renderChatTimeline() {
     const expanded = new Set([...dom.chatTimeline.querySelectorAll('details[open]')].map(d=>d.dataset.key));
-    const tokens = state.events.findLast(e=>e.type==='usage' && e.data?.total)?.data.total;
-    $('session-usage').textContent = tokens ? 'Usage · ' + Number(tokens.totalTokens).toLocaleString() + ' tokens' : 'Usage';
-    $('session-breakdown').textContent = tokens ? ['inputTokens','cachedInputTokens','outputTokens'].map((k,i)=>Number(tokens[k]??0).toLocaleString()+' '+['input','cached','output'][i]).join(' · ') : '';
+    paintUsageSummary();
 
     clear(dom.chatTimeline);
 
@@ -1823,7 +1867,7 @@
           el('div', { className: 'msg-row msg-assistant' }, [
             el('div', { className: 'msg-bubble' }, [
               el('div',{className:'reply-byline'},[
-                {codex:'Codex',antigravity:'AGY',kiro:'Kiro'}[state.activeSession.agent]||'Assistant',
+                {codex:'Codex',antigravity:'AGY',kiro:'Kiro',cursor:'Cursor'}[state.activeSession.agent]||'Assistant',
                 item.ts?el('time',{text:formatShortTime(item.ts)}):null,
                 el('button',{type:'button',className:'reply-copy',text:'Copy',onClick:()=>copyText(item.text,'Reply copied')})
               ]),

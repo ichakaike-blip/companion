@@ -10,12 +10,12 @@ import type { JobRunner } from './jobs.js';
 import { grantView } from './jobs.js';
 import type { Terminal } from './terminal.js';
 import type { Results } from './results.js';
-import { ModelCatalog, MODEL_ID } from './agents/models.js';
+import { ModelCatalog, MODEL_ID, CURSOR_MODEL_ID } from './agents/models.js';
 import { SessionStore, csrfMatches, parseCookies, type Identify, type Identity } from './auth.js';
 import { clip, redact } from './sanitize.js';
 import type { Delegations } from './delegate.js';
 import type { TeamUsageReader } from './team-usage.js';
-import type { Teams } from './teams.js';
+import { type Teams, INDIVIDUAL_SLOTS } from './teams.js';
 import type { UsageReader } from './usage.js';
 import { hashToken } from './notify.js';
 import { parseAttachments, saveAttachments, describeAttachments, MESSAGE_BODY_LIMIT } from './uploads.js';
@@ -44,12 +44,8 @@ export interface Deps {
 
 const AGENTS: Array<{ id: AgentId; name: string; permissions: string }> = [
   { id: 'kiro', name: 'Kiro', permissions: 'ACP: every tool call Kiro does not treat as read-only asks you first, unless the session is on "Approve for me". "Always approve" is remembered by this server for the exact scope shown; Kiro itself is only ever answered "allow once".' },
-  { id: 'codex', name: 'Codex', permissions: 'app-server: OS sandbox (read-only in Ask mode, workspace-write in Allow edits and Approve for me); untrusted commands and file changes ask you first. "Always approve" is remembered by this server; Codex is answered "accept" for one action at a time.' },
-  {
-    id: 'antigravity',
-    name: 'Antigravity',
-    permissions: 'ACP: edits and commands ask you first, unless the session is on "Approve for me"; "Always approve" is remembered by this server, agy is answered "allow once". Limitation: agy itself auto-allows some scratch locations (seen for /tmp) without asking.',
-  },
+  { id: 'codex', name: 'Codex', permissions: 'Amazon Bedrock, the same provider and credentials as Team Codex. OS sandbox (read-only in Ask mode, workspace-write in Allow edits and Approve for me); untrusted commands and file changes ask you first. "Always approve" is remembered by this server; Codex is answered "accept" for one action at a time.' },
+  { id: 'cursor', name: 'Cursor', permissions: 'Cursor uses read-only Ask mode. Allow edits and Approve for me enable Cursor agent mode, which can write files directly. Change permissions between turns.' },
 ];
 
 function parseMode(v: unknown): PermissionMode {
@@ -230,7 +226,7 @@ export function createApp(d: Deps) {
       return send(
         res,
         200,
-        { user: { login: ident.login, name: ident.name }, csrf: auth.csrf, projects: projectsOut, agents: agentsOut, sessions: (d.teams?.individualSessions() ?? store.listSessions()).map(sessionView), prefs, via: ident.via, maxJobs: cfg.maxJobs },
+        { user: { login: ident.login, name: ident.name }, csrf: auth.csrf, projects: projectsOut, agents: agentsOut, sessions: (d.teams?.individualSessions() ?? store.listSessions()).map(sessionView), prefs, via: ident.via, maxJobs: cfg.maxJobs + INDIVIDUAL_SLOTS },
         headers,
       );
     }
@@ -318,8 +314,8 @@ export function createApp(d: Deps) {
         }
         const saved = await saveAttachments(projects.assertCwd(cwd), files);
         const attached = saved.map((f) => ({ name:f.name,kind:f.kind,mime:f.mime,path:f.path,abs:f.abs,textPath:f.textPath }));
-        const shown = b.prompt.trim() || 'Have a look at this image';
-        const run = d.teams.create({project:project.id, title:clip(typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.prompt.trim() || files[0]?.name || 'AGY chat',120), prompt:shown + describeAttachments(saved), cwd, branch, base, mode, agy_model:b.agy_model,kiro_model:b.kiro_model,codex_model:b.codex_model,max_passes:b.max_passes ?? 2}, {chat:b.chat===true,files:attached,shown});
+        const shown = b.prompt.trim() || (files.every((f) => f.mime.startsWith('image/')) ? 'Have a look at this image' : 'Have a look at the attached file' + (files.length === 1 ? '' : 's'));
+        const run = d.teams.create({project:project.id, title:clip(typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.prompt.trim() || files[0]?.name || 'AGY chat',120), prompt:shown + describeAttachments(saved), cwd, branch, base, mode, agy_model:b.agy_model,kiro_model:b.kiro_model ?? '',executor:b.executor,cursor_model:b.cursor_model,codex_model:b.codex_model,max_passes:b.max_passes ?? 2}, {chat:b.chat===true,files:attached,shown});
         return send(res,201,{run});
       }
       case 'GET /teams/:id':
@@ -352,7 +348,7 @@ export function createApp(d: Deps) {
         if(status)return send(res,200,status);
         await d.teamUsage?.assertAgyAvailable();
         const saved=await saveAttachments(projects.assertCwd(run.cwd),files);
-        const shown=text || 'Have a look at this image';
+        const shown=text || (files.every((f) => f.mime.startsWith('image/')) ? 'Have a look at this image' : 'Have a look at the attached file' + (files.length === 1 ? '' : 's'));
         const attached=saved.map((f)=>({name:f.name,kind:f.kind,mime:f.mime,path:f.path,abs:f.abs,textPath:f.textPath}));
         return send(res,202,await d.teams.message(run.id,shown+describeAttachments(saved),shown,attached));
       }
@@ -363,6 +359,8 @@ export function createApp(d: Deps) {
           ...(b.mode !== undefined ? {mode:parseMode(b.mode)} : {}),
           ...(b.max_passes !== undefined ? {max_passes:b.max_passes} : {}),
           ...(b.agy_model !== undefined ? {agy_model:b.agy_model} : {}),
+          ...(b.executor !== undefined ? {executor:b.executor} : {}),
+          ...(b.cursor_model !== undefined ? {cursor_model:b.cursor_model} : {}),
           ...(b.kiro_model !== undefined ? {kiro_model:b.kiro_model} : {}),
           ...(b.codex_model !== undefined ? {codex_model:b.codex_model} : {}),
         };
@@ -406,7 +404,7 @@ export function createApp(d: Deps) {
         const cat = await catalog.get(agent.id);
         if (!cat.available) throw new HttpError(503, `${agent.name} is not available: ${cat.reason ?? 'unknown reason'}`);
         const model = b.model === undefined || b.model === null || b.model === '' ? cat.defaultModel : b.model;
-        if (typeof model !== 'string' || !MODEL_ID.test(model) || !cat.models.some((m) => m.id === model)) throw new HttpError(400, `model "${String(model).slice(0, 80)}" is not offered by ${agent.name}`);
+        if (typeof model !== 'string' || !(agent.id==='cursor' ? CURSOR_MODEL_ID : MODEL_ID).test(model) || !cat.models.some((m) => m.id === model)) throw new HttpError(400, `model "${String(model).slice(0, 80)}" is not offered by ${agent.name}`);
         const mode: PermissionMode = b.mode === undefined ? 'ask' : parseMode(b.mode);
         const title = typeof b.title === 'string' && b.title.trim() ? clip(b.title.trim().replace(/[\r\n]+/g, ' '), 120) : `${project.id} · ${agent.name}`;
         let cwd = project.path;
@@ -436,6 +434,12 @@ export function createApp(d: Deps) {
           grants: store.listGrants(s.id).map(grantView),
         });
       }
+      case 'POST /teams/:id/voice': {
+        if (!d.teams) throw new HttpError(503, 'Team workflow is unavailable');
+        const id = seg[1]!;
+        if (id !== 'draft') d.teams.get(id);
+        return send(res, 200, await voice(`team:${id}`, await readJson(req, 90000)));
+      }
       case 'POST /sessions/:id/voice': {
         const s = getSessionOr404(seg[1]!);
         return send(res, 200, await voice(s.id, await readJson(req, 90000)));
@@ -461,9 +465,13 @@ export function createApp(d: Deps) {
         const job = runner.enqueue(s, prompt, b.needsEmulator === true, { shown, files: attached });
         return send(res, 202, { job: jobView(job) });
       }
-      case 'GET /usage':
+      case 'GET /usage': {
         if (!d.usage) throw new HttpError(503, 'usage is not available');
-        return send(res, 200, { usage: await d.usage.get(url.searchParams.get('fresh') === '1') });
+        const session = url.searchParams.get('session') || undefined;
+        if (session) getSessionOr404(session);
+        if (d.teamUsage) await d.teamUsage.cost.backfill();
+        return send(res, 200, { usage: (await d.usage.get(url.searchParams.get('fresh') === '1')).filter(a=>a.agent!=='antigravity'), gpt: d.teamUsage?.cost.summary(undefined, session) ?? null });
+      }
       case 'POST /sessions/:id/mode': {
         // "Ask", "Allow edits" or "Approve for me"; applies from the next action, also mid-turn.
         const s = getSessionOr404(seg[1]!);

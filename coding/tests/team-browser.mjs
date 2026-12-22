@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 const publicDir=join(dirname(fileURLToPath(import.meta.url)),'../public');
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jYJkAAAAASUVORK5CYII=','base64');
-const agents=['antigravity','kiro','codex'].map(id=>({id,name:id,available:true,models:[{id:id+'-model',name:id+' model'}],defaultModel:id+'-model'}));
+const agents=['antigravity','kiro','codex','cursor'].map(id=>({id,name:id,available:true,models:[{id:id+'-model',name:id+' model'}],defaultModel:id+'-model'}));
 const session={id:'individual',title:'Parser fixes',project:'alpha',agent:'codex',model:'codex-model',mode:'edits',status:'completed'};
 const events=[
  {type:'user',data:{text:'Check the parser'}},
@@ -34,6 +34,14 @@ const server=createServer(async(req,res)=>{
     return send({run:other,members:[]});
   }
   if(path==='/api/bootstrap')return send({csrf:'test',user:{login:'owner@test'},projects:[{id:'alpha',name:'Alpha'}],agents,sessions:[session]});
+  if(path==='/api/teams/t1/voice'||path==='/api/teams/draft/voice'){
+    let body='';for await(const data of req) body+=data;
+    const b=JSON.parse(body);
+    if(b.action==='start')return send({id:'voice-test'});
+    if(b.action==='audio' && b.audio)return send({text:'Fix parser'});
+    if(b.action==='finish')return send({prompt:'Fix parser.ts',transcript:'Fix parser'});
+    return send({});
+  }
   if(path==='/api/sessions/individual/voice'){
     let body='';for await(const data of req) body+=data;
     const b=JSON.parse(body);
@@ -49,7 +57,7 @@ const server=createServer(async(req,res)=>{
   }
   if(path==='/api/sessions/individual/events'){res.writeHead(200,{'Content-Type':'text/event-stream'});res.write(': connected\n\n');return;}
   if(path==='/api/sessions/individual')return send({session,events,jobs:[],approvals:[]});
-  if(path==='/api/teams/usage'){const metric={usd:.7945539,samples:28,input:1964379,output:3532,unpriced:0};return send({usage:[{agent:'antigravity',account:'team@example.com',ok:true,meters:[{label:'Gemini models, weekly',usedPercent:100}]},{agent:'kiro',ok:true,meters:[{label:'Credits this month',usedPercent:39.2}]}],gpt:{month:metric,today:metric,conversation:metric,note:'Estimate, not the AWS invoice'}});}
+  if(path==='/api/teams/usage'){const metric={usd:.7945539,samples:28,input:1964379,output:3532,unpriced:0};return send({usage:[{agent:'antigravity',account:'team@example.com',ok:true,meters:[{label:'Gemini models, weekly',usedPercent:100}]},{agent:'kiro',ok:true,meters:[{label:'Credits this month',usedPercent:39.2}]},{agent:'cursor',ok:true,plan:'Plus',meters:[{label:'Included usage',usedPercent:14.2}]}],gpt:{month:metric,today:metric,conversation:metric,note:'Estimate, not the AWS invoice'}});}
   if(path==='/api/teams/config')return send({agents});
   if(path==='/api/teams'&&req.method==='GET')return send({runs:run?[run]:[]});
   if(req.method==='POST'){
@@ -73,7 +81,7 @@ const server=createServer(async(req,res)=>{
   if(path==='/api/sessions/k1')return send({events:[{seq:1,type:'tool',data:{title:'Implementing clipboard support'},job_id:'j2'},{seq:2,type:'assistant',data:{text:('### Implementation notes\nBuilding the image reader.\n\n| File | Result |\n|---|---|\n| Parser | Passed |\n\n').repeat(30)},job_id:'j2'}]});
   if(path==='/api/teams/t1/chat')return send({run,messages});
   if(path==='/api/teams/t1/image'){res.writeHead(200,{'Content-Type':'image/png'});return res.end(png);}
-  if(path==='/api/usage')return send({usage:[]});
+  if(path==='/api/usage')return send({usage:[],gpt:{month:{usd:1.25,samples:4,input:1000,output:100,unpriced:0},today:{usd:0.25,samples:1,input:100,output:10,unpriced:0},conversation:url.searchParams.get('session')?{usd:0.5,samples:1,input:40,output:8,unpriced:0}:null,models:[{model:'global.openai.gpt-6.2-sol',usd:1.25}],unreportedJobs:0,note:'Estimate, not the AWS invoice'}});
   return send({sessions:[],agents,projects:[],results:[]});
  }
  try{const file=readFileSync(join(publicDir,path==='/'?'index.html':path.slice(1)));res.writeHead(200,{'Content-Type':path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});res.end(file);}catch{res.writeHead(404);res.end();}
@@ -93,7 +101,7 @@ try{
  const wait=async(expression)=>{for(let i=0;i<100;i++){if(await evaluate(expression))return;await sleep(100);}throw new Error('Timed out: '+expression);};
  await call('Page.enable');await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await call('Page.navigate',{url:`http://127.0.0.1:${port}/team.html`});await wait("document.querySelector('#agy-model')?.options.length===1");
- await wait("document.querySelector('#usage-summary').textContent.includes('$0.7946')");
+ await wait("document.querySelector('#usage-summary').textContent.includes('$0.7946')&&document.querySelector('#usage-summary').textContent.includes('Cursor 14.2% used')");
  assert(await evaluate("document.querySelector('#settings').hidden"),'Settings should be hidden by default');
  // Review captures use this isolated mock server; no live conversation is changed.
  for(const width of [390,768,1280]){
@@ -155,9 +163,9 @@ try{
  assert.equal(await evaluate("document.querySelector('#prompt').value"),'Keep this unsent draft','Failed send must preserve draft');
  const errorShot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync('.ui-review/2026-12-10-team/failed-send-390.png',Buffer.from(errorShot.data,'base64'));
  await evaluate("document.querySelector('#prompt').value='';document.querySelector('#prompt').dispatchEvent(new Event('input'))");
- await evaluate("document.querySelector('#rounds').click();document.querySelector('#mode').value='ask';document.querySelector('#passes').value='4';document.querySelector('#save-settings').click()");
+ await evaluate("document.querySelector('#rounds').click();document.querySelector('#executor').value='cursor';document.querySelector('#executor').dispatchEvent(new Event('change'));document.querySelector('#mode').value='ask';document.querySelector('#passes').value='4';document.querySelector('#save-settings').click()");
  await wait("document.querySelector('#rounds').textContent.includes('Ask first · 1/4')");
- assert.deepEqual(sent.at(-1).body,{mode:'ask',max_passes:4});
+ assert.deepEqual(sent.at(-1).body,{mode:'ask',max_passes:4,executor:'cursor',cursor_model:'cursor-model'});
  run={...run,pass:2,max_passes:2,status:'needs_attention',detail:'Review pass limit reached',updated_at:'2026-12-12T20:15:00Z'};
  await wait("!document.querySelector('#resume').hidden");
  await evaluate("document.querySelector('#resume').click();document.querySelector('#resume').click()");
@@ -229,8 +237,15 @@ try{
  console.log('Cached conversation visible synchronously in',elapsed,'ms');
  await evaluate("select('t1')");
  assert(await evaluate("document.querySelector('#messages').textContent.includes('Earlier update 13')"),'Long conversation should open synchronously');
+ await call('Runtime.evaluate',{expression:"document.querySelector('#voice-mic').click()",userGesture:true});
+ await wait("document.querySelector('#voice-preview').value==='Fix parser'");
+ await evaluate("document.querySelector('#voice-stop').click()");
+ await wait("document.querySelector('#prompt').value==='Fix parser'");
+ assert.equal(await evaluate("document.querySelector('#prompt').value"),'Fix parser');
+ await evaluate("document.querySelector('#prompt').value=''");
  await call('Page.navigate',{url:`http://127.0.0.1:${port}/`});await wait("document.querySelector('#prompt-input')!==null");await sleep(600);
- await wait("document.querySelector('#session-usage').textContent.includes('225')");
+ await wait("document.querySelector('#session-usage').textContent.includes('225') && document.querySelector('#session-usage').textContent.includes('$0.5000')");
+ await wait("document.querySelector('#usage-list').textContent.includes('Amazon Bedrock') && document.querySelector('#usage-list').textContent.includes('This chat')");
  await call('Runtime.evaluate',{expression:"document.querySelector('#voice-mic').click()",userGesture:true});
  await wait("document.querySelector('#voice-preview').value==='Fix parser'");
  await evaluate("document.querySelector('#voice-stop').click()");
