@@ -3,8 +3,9 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { makeHarness, waitFor, type Harness } from './helpers.js';
-import { parseAgy, parseCodex, parseCursor, parseKiro } from '../src/usage.js';
+import { parseAgy, parseCursor } from '../src/usage.js';
 import { safeName } from '../src/uploads.js';
+
 let h: Harness;
 beforeAll(async () => {
   h = await makeHarness();
@@ -14,14 +15,9 @@ afterAll(async () => {
   await h?.close();
 });
 type S = { id: string };
-const model = (agent: string) => (agent === 'codex' ? 'gpt-fake' : agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'claude-opus-5.5');
+const model = (agent: string) => (agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'cursor-test');
 const newSession = async (body: Record<string, unknown>) => {
-  const agent = (body.agent as string) ?? 'kiro';
-  // Existing AGY sessions remain readable and steerable after removal from the picker.
-  if (agent === 'antigravity') {
-    const project = String(body.project);
-    return h.store.createSession({project,agent,model:model(agent),title:'Existing AGY',mode:body.mode==='auto'?'auto':'ask',cwd:h.cfg.projectsRoot+'/'+project,worktree_branch:null,base_branch:null});
-  }
+  const agent = (body.agent as string) ?? 'cursor';
   const r = await h.call('POST', '/api/sessions', { body: { agent, model: model(agent), mode: 'ask', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as S;
@@ -96,33 +92,22 @@ describe('attachments', () => {
 });
 
 describe('steering', () => {
-  it('reports a rejected ACP steering request immediately instead of silently waiting',async()=>{
-    const s=await newSession({project:'alpha',agent:'antigravity'});
-    const j=(await post(s.id,{prompt:'SLEEP'})).body.job;
-    await waitFor(()=>status(j.id)==='running'&&h.store.getSession(s.id)?.agent_session_id);
-    await new Promise((r)=>setTimeout(r,300));
-    const rejected=await post(s.id,{prompt:'REJECT_STEER',steer:true});
-    expect(rejected.status).toBe(409);
-    expect(rejected.body.error).toContain('not delivered');
-    expect(h.store.eventsAfter(s.id,0).some(e=>e.type==='user'&&e.data.includes('REJECT_STEER'))).toBe(false);
-    expect(status(j.id)).toBe('running');
-    await h.call('POST',`/api/jobs/${j.id}/cancel`,{body:{}});await finished(j.id);
-  });
-
-  it('codex: a message sent while it works is added to the running turn', async () => {
-    const s = await newSession({ project: 'beta', agent: 'codex' });
+  it('reports a rejected ACP steering request immediately instead of silently waiting', async () => {
+    const s = await newSession({ project: 'alpha', agent: 'antigravity' });
     const j = (await post(s.id, { prompt: 'SLEEP' })).body.job;
     await waitFor(() => status(j.id) === 'running' && h.store.getSession(s.id)?.agent_session_id);
     await new Promise((r) => setTimeout(r, 300));
-    const r = await post(s.id, { prompt: 'use the other file', steer: true });
-    expect(r.status, r.text).toBe(202);
-    expect(r.body).toMatchObject({ steered: 'added', job: { id: j.id } });
-    expect(await finished(j.id)).toBe('completed');
-    expect(text(s.id, j.id)).toContain('steered: use the other file');
-    expect(h.store.jobsForSession(s.id)).toHaveLength(1);
+    const rejected = await post(s.id, { prompt: 'REJECT_STEER', steer: true });
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error).toContain('not delivered');
+    expect(h.store.eventsAfter(s.id, 0).some((e) => e.type === 'user' && e.data.includes('REJECT_STEER'))).toBe(false);
+    expect(status(j.id)).toBe('running');
+    await h.call('POST', `/api/jobs/${j.id}/cancel`, { body: {} });
+    await finished(j.id);
   });
-  it('kiro: the running turn stops and the message runs next in the same conversation', async () => {
-    const s = await newSession({ project: 'beta' });
+
+  it('cursor: the running turn stops and the message runs next in the same conversation', async () => {
+    const s = await newSession({ project: 'beta', agent: 'cursor' });
     const j = (await post(s.id, { prompt: 'SLEEP' })).body.job;
     await waitFor(() => status(j.id) === 'running');
     await new Promise((r) => setTimeout(r, 300));
@@ -132,7 +117,6 @@ describe('steering', () => {
     expect(await finished(j.id)).toBe('cancelled');
     const j2 = r.body.job.id;
     expect(await finished(j2)).toBe('completed');
-    // Resumed its own conversation, with a note that it was steered; the transcript shows only the message.
     expect(text(s.id, j2)).toContain('echo: [The owner interrupted');
     expect(h.store.getJob(j2)!.prompt).toMatch(/^\[The owner interrupted your previous turn/);
     const user = h.store.eventsAfter(s.id, 0).find((e) => e.job_id === j2 && e.type === 'user')!;
@@ -167,15 +151,15 @@ describe('steering', () => {
 });
 
 describe('ask another agent', () => {
-  it('Kiro and Antigravity turns get the tool; delegated sessions and Codex do not', async () => {
-    const s = await newSession({ project: 'alpha' });
+  it('Antigravity and Cursor turns get the tool; delegated sessions do not', async () => {
+    const s = await newSession({ project: 'alpha', agent: 'antigravity' });
     const j = (await post(s.id, { prompt: 'MCP' })).body.job;
     await finished(j.id);
     const servers = JSON.parse(text(s.id, j.id).replace(/^.*MCP:/, ''));
     expect(servers).toEqual([{ name: 'companion', env: ['COMPANION_DELEGATE_URL', 'COMPANION_DELEGATE_JOB', 'COMPANION_DELEGATE_TOKEN', 'COMPANION_DELEGATE_AGENTS'] }]);
   });
-  it('Kiro asks Cursor: approval for the hand-off, a new session in the same checkout, the reply comes back', async () => {
-    const s = await newSession({ project: 'alpha' });
+  it('Antigravity asks Cursor: approval for the hand-off, a new session in the same checkout, the reply comes back', async () => {
+    const s = await newSession({ project: 'alpha', agent: 'antigravity' });
     const j = (await post(s.id, { prompt: 'DELEGATE cursor fix the pills' })).body.job;
     const a = await waitFor(() => h.store.pendingApprovals(s.id).find((x) => x.job_id === j.id));
     expect(a.kind).toBe('delegate');
@@ -187,20 +171,19 @@ describe('ask another agent', () => {
     expect(out).toContain('agent: cursor');
     expect(out).toContain('status: completed');
     expect(out).toContain('echo: fix the pills');
-    const child = h.store.listSessions(50).find((x) => x.title === 'From Kiro: fix the pills')!;
+    const child = h.store.listSessions(50).find((x) => x.title === 'From Antigravity: fix the pills')!;
     expect(child).toMatchObject({ agent: 'cursor', project: 'alpha', mode: 'ask' });
     expect(child.cwd).toBe(h.store.getSession(s.id)!.cwd);
-    // The parent transcript links the child session.
     const link = h.store.eventsAfter(s.id, 0).find((e) => e.type === 'tool' && JSON.parse(e.data).delegate);
     expect(JSON.parse(link!.data).delegate).toEqual({ session_id: child.id, agent: 'cursor' });
   });
   it('in Approve for me the hand-off runs without asking, even with the parent writing the same checkout', async () => {
-    const s = await newSession({ project: 'beta', mode: 'auto' });
-    const j = (await post(s.id, { prompt: 'DELEGATE cursor write the docs' })).body.job;
+    const s = await newSession({ project: 'beta', agent: 'cursor', mode: 'auto' });
+    const j = (await post(s.id, { prompt: 'DELEGATE antigravity write the docs' })).body.job;
     expect(await finished(j.id)).toBe('completed');
     expect(text(s.id, j.id)).toContain('status: completed');
     expect(h.store.pendingApprovals(s.id)).toHaveLength(0);
-    const child = h.store.listSessions(50).find((x) => x.title === 'From Kiro: write the docs')!;
+    const child = h.store.listSessions(50).find((x) => x.title === 'From Cursor: write the docs')!;
     expect(child.mode).toBe('auto');
   });
   it('the internal endpoint needs the running job token', async () => {
@@ -220,11 +203,6 @@ describe('ask another agent', () => {
 });
 
 describe('usage parsing', () => {
-  it('reads Kiro credits', () => {
-    const u = parseKiro('Estimated Usage | resets on 2026-12-01 | KIRO POWER\nCredits (3774.40 of 10000 covered in plan), 37.7%\nOverages: Disabled\n');
-    expect(u).toMatchObject({ ok: true, plan: 'KIRO POWER', note: 'Overages: disabled', meters: [{ usedPercent: 37.7, detail: '3,774.4 of 10,000 credits', resetsAt: '2026-12-01T00:00:00Z' }] });
-    expect(parseKiro('something else').ok).toBe(false);
-  });
   it('reads Antigravity groups as used percentages', () => {
     const u = parseAgy(
       JSON.stringify({
@@ -242,18 +220,6 @@ describe('usage parsing', () => {
       ['Gemini Models, weekly', 5.6, '2026-11-28T15:20:28Z'],
       ['Gemini Models, 5-hour', 15, '2026-11-21T20:20:28Z'],
       ['Claude and GPT models, weekly', 0, null],
-    ]);
-  });
-  it('reads Codex windows and says when the limit is reached', () => {
-    const u = parseCodex({
-      ordinaryUsageAllowed: false,
-      rateLimits: { primary: { usedPercent: 0, windowDurationMins: 300, resetsAt: 1795303471 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: 1795501467 }, credits: { hasCredits: false, unlimited: false, balance: '0' }, planType: 'plus', rateLimitReachedType: 'rate_limit_reached' },
-      rateLimitUpsell: { title: "You're out of Codex messages" },
-    });
-    expect(u).toMatchObject({ ok: true, plan: 'plus', note: "You're out of Codex messages" });
-    expect(u.meters.map((m) => [m.label, m.usedPercent])).toEqual([
-      ['Short window (5-hour)', 0],
-      ['Weekly window (7-day)', 100],
     ]);
   });
   it('reads Cursor included usage and the plan name', () => {

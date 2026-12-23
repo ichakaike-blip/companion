@@ -1,4 +1,4 @@
-// Test double for an ACP agent (kiro-cli acp / agy acp). Speaks newline-delimited JSON-RPC on stdio.
+// Test double for an ACP agent (agy acp / cursor-agent acp). Speaks newline-delimited JSON-RPC on stdio.
 // Behaviour is chosen by the prompt text: "WRITE <file>" asks permission to write, then writes if allowed;
 // "SLEEP" streams slowly until cancelled; anything else replies "echo: <prompt>".
 import { writeFileSync } from 'node:fs';
@@ -74,7 +74,7 @@ async function handle(m) {
         // Calls the real tool server like an agent would: ask_agent, then print the reply.
         const srv = mcp.find((s) => s.name === 'companion');
         const env = Object.fromEntries(srv.env.map((e) => [e.name, e.value]));
-        const toolCall = { toolCallId: 't9', title: 'companion/ask_agent', kind: 'other', rawInput: {}, _meta: { kiro: { toolName: '@companion/ask_agent' } } };
+        const toolCall = { toolCallId: 't9', title: 'companion/ask_agent', name: '@companion/ask_agent', kind: 'other', rawInput: {} };
         const perm = await ask('session/request_permission', { sessionId: sid, toolCall, options: [{ optionId: 'allow_once', name: 'Yes', kind: 'allow_once' }, { optionId: 'reject_once', name: 'No', kind: 'reject_once' }] });
         if (perm.result?.outcome?.optionId !== 'allow_once') {
           update(sid, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'DELEGATE DENIED' } });
@@ -106,7 +106,7 @@ async function handle(m) {
       }
       if (text.startsWith('RUN ')) {
         const command = text.slice(4);
-        const toolCall = { toolCallId: 't2', title: `Running: ${command}`, rawInput: { command }, _meta: { kiro: { toolName: 'shell' } } };
+        const toolCall = { toolCallId: 't2', title: `Running: ${command}`, name: 'shell', rawInput: { command } };
         update(sid, { sessionUpdate: 'tool_call', ...toolCall, kind: 'execute' });
         const r = await ask('session/request_permission', { sessionId: sid, toolCall, options: [{ optionId: 'allow_once', name: 'Yes', kind: 'allow_once' }, { optionId: 'reject_once', name: 'No', kind: 'reject_once' }] });
         const outcome = r.result?.outcome;

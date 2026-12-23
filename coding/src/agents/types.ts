@@ -16,7 +16,7 @@ export interface TurnContext {
   images?: Array<{ mime: string; abs: string }>;
   /** Extra tool servers for this turn (the "ask another agent" tool). ACP agents get them on session/new and load. */
   mcpServers?: Array<{ name: string; command: string; args: string[]; env: Array<{ name: string; value: string }> }>;
-  /** The adapter registers how to add a message to the running turn (Codex turn/steer); null when it can't. */
+  /** The adapter registers how to add a message to the running turn (ACP mid-turn prompt); null when it can't. */
   setSteer?(fn: ((text: string, images: Array<{ mime: string; abs: string }>) => Promise<boolean>) | null): void;
   /** CLI conversation id from an earlier turn, when the CLI supports resuming. */
   agentSessionId: string | null;
@@ -40,7 +40,7 @@ export interface TurnResult {
 }
 
 export interface Adapter {
-  id: 'codex' | 'kiro' | 'antigravity' | 'cursor';
+  id: 'antigravity' | 'cursor';
   name: string;
   run(ctx: TurnContext): Promise<TurnResult>;
 }

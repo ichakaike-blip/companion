@@ -141,18 +141,20 @@ class UsageMeter {
 }
 
 class AgentUsage {
-  const AgentUsage({required this.agent, required this.ok, this.plan, this.meters = const [], this.note, this.error, this.checkedAt});
+  const AgentUsage({required this.agent, required this.ok, this.account, this.plan, this.meters = const [], this.note, this.error, this.checkedAt});
   final String agent;
   final bool ok;
+  final String? account;
   final String? plan;
   final List<UsageMeter> meters;
   final String? note;
   final String? error;
   final DateTime? checkedAt;
-  String get name => const {'cursor': 'Cursor', 'kiro': 'Kiro', 'antigravity': 'Antigravity', 'codex': 'Codex'}[agent] ?? agent;
+  String get name => const {'antigravity': 'Antigravity', 'cursor': 'Cursor'}[agent] ?? agent;
   factory AgentUsage.fromJson(Map<String, dynamic> j) => AgentUsage(
     agent: _s(j['agent']),
     ok: j['ok'] == true,
+    account: _ns(j['account']),
     plan: _ns(j['plan']),
     meters: [for (final m in _list(j['meters'])) UsageMeter.fromJson(m)],
     note: _ns(j['note']),

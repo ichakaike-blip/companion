@@ -37,7 +37,7 @@ void main() {
       final c = CodingClient(base, client: s.client);
       final b = await c.bootstrap();
       expect(b.user.display, 'Owner');
-      expect(b.agents.map((a) => a.id), ['kiro', 'codex', 'antigravity']);
+      expect(b.agents.map((a) => a.id), ['antigravity', 'cursor']);
       final job = await c.sendMessage('s1', 'hello');
       expect(job.status, 'queued');
       final post = s.requests.last;
@@ -74,9 +74,9 @@ void main() {
     test('createSession posts mode ask and the picked agent/model', () async {
       final s = FakeCodingServer();
       final c = CodingClient(base, client: s.client);
-      final x = await c.createSession(project: 'companion', agent: 'kiro', model: 'claude-opus-5.5', title: ' T ', worktree: true);
-      expect(x.agent, 'kiro');
-      expect(s.bodies['/api/sessions']!.single, {'project': 'companion', 'agent': 'kiro', 'model': 'claude-opus-5.5', 'title': 'T', 'mode': 'ask', 'worktree': true});
+      final x = await c.createSession(project: 'companion', agent: 'antigravity', model: 'gemini-3.8-pro', title: ' T ', worktree: true);
+      expect(x.agent, 'antigravity');
+      expect(s.bodies['/api/sessions']!.single, {'project': 'companion', 'agent': 'antigravity', 'model': 'gemini-3.8-pro', 'title': 'T', 'mode': 'ask', 'worktree': true});
     });
 
     test('events stream resumes after the given seq and ends with an error when dropped', () async {

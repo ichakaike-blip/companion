@@ -5,8 +5,8 @@ type Id = number | string;
 type Handler = (params: any, id: Id) => Promise<unknown> | unknown;
 
 /**
- * Newline-delimited JSON-RPC 2.0 over a child process's stdio. Used by both ACP (Kiro, Antigravity) and the
- * Codex app-server. Prompts travel inside JSON bodies on stdin; nothing is ever put through a shell.
+ * Newline-delimited JSON-RPC 2.0 over a child process's stdio for ACP agents (Antigravity, Cursor).
+ * Prompts travel inside JSON bodies on stdin; nothing is ever put through a shell.
  */
 export class RpcPeer {
   readonly proc: ChildProcess;

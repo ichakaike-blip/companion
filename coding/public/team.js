@@ -3,11 +3,11 @@ const $ = (id) => document.getElementById(id);
 let csrf='',selected=null,ready=false,sending=false,configLoading=false;
 let pending=[],runs=[],lastMessages='',lastActivity='',backendAvailable=false;
 async function checkBackend(){try{const r=await fetch('/health/features',{cache:'no-store'});if(!r.ok)return false;const d=await r.json();return d.teamChat===true&&d.teamChatVersion>=1;}catch{return false;}}
-const active=['working','reviewing','fixing'];
+const active=['working'];
 const renderMarkdown = window.makeReplyRenderer(window.replyElement, async text=>{
   try {await navigator.clipboard.writeText(text);} catch {error(new Error('Clipboard unavailable. Select the code to copy it.'));}
 });
-const modelFields = {'agy-model':'agy_model','kiro-model':'kiro_model','cursor-model':'cursor_model','codex-model':'codex_model'};
+const modelFields = {'agy-model':'agy_model','cursor-model':'cursor_model'};
 let currentRun;
 let historyKey='';
 const drafts=new Map();
@@ -41,7 +41,7 @@ document.addEventListener('keydown',e=>{
 });
 for(const item of document.querySelectorAll('.starters button')){
   item.onclick=()=>{
-    if(!$('prompt').value)$('prompt').value=['Explain the structure of this project and where to start.','Help me plan the following change: ','Review my current changes with Codex and flag regressions.'][[...item.parentElement.children].indexOf(item)];
+    if(!$('prompt').value)$('prompt').value=['Explain the structure of this project and where to start.','Help me plan the following change: ','Review my current changes and flag any regressions.'][[...item.parentElement.children].indexOf(item)];
     $('prompt').focus();resizePrompt();updateSend();
   };
 }
@@ -82,13 +82,10 @@ function summarizeAction(title){
 
 function loadSettings(run) {
   $('mode').value = run?.mode ?? 'edits';
-  $('passes').value = String(Math.min(5,run?.max_passes ?? 2));
   $('worktree').checked = !run || Boolean(run.branch);
   $('worktree').disabled = !!run;
   $('settings-heading').textContent = run?'Conversation settings':'New chat settings';
   $('save-settings').textContent = run?'Apply to this chat':'Done';
-  $('executor').value=run?.executor || 'kiro';
-  showExecutor();
   for (const [id,key] of Object.entries(modelFields)) {
     const value=run?.[key] || $(id).dataset.initial;
     if(value && ![...$(id).options].some(o=>o.value===value)) $(id).append(new Option(value,value));
@@ -101,12 +98,12 @@ function older(run,known){
 }
 function syncRun(run) {
   if(older(run,currentRun))return;
-  if(run && (currentRun?.id!==run.id || currentRun.status!==run.status || currentRun.pass!==run.pass)){
+  if(run && (currentRun?.id!==run.id || currentRun.status!==run.status)){
     if($('live-progress'))$('live-progress').hidden=true;
     $('status').textContent=run.detail||run.status.replaceAll('_',' ');
     $('stop').hidden=!active.includes(run.status);
   }
-  for(const action of ['resume','review','handoff'])$(action).disabled=pendingActions.has(run?.id);
+  $('resume').disabled=pendingActions.has(run?.id);
   const index=run ? runs.findIndex(r=>r.id===run.id) : -1;
   if(index>=0 && !older(run,runs[index])){
     const changed=runs[index].status!==run.status;
@@ -117,15 +114,9 @@ function syncRun(run) {
   $('topic-title').textContent=run?.title||'Team workspace';
   $('topic-title').title=run?.title||'New chat';
   for(const row of $('run-list').children)if(row.dataset.id)row.setAttribute('aria-current',String(row.dataset.id===run?.id));
-  const busy=active.includes(run?.status);
-  const direct=run?.lead==='codex';
-  $('handoff').hidden=!run?.lead || busy || !backendAvailable;
-  $('handoff').textContent=direct?'Continue with AGY':'Continue with Codex';
-  $('handoff').title='Start work now in this checkout with the same permissions. Future messages go to the selected agent.';
-  $('prompt').placeholder=direct?'Message Codex…':'Message AGY…';
-  $('review').hidden=!run || busy || !backendAvailable;
+  $('prompt').placeholder='Message AGY…';
   $('resume').hidden=!['needs_attention','interrupted','cancelled'].includes(run?.status);
-  $('rounds').textContent=run ? ({auto:'Full trust',ask:'Ask first',edits:'Allow edits'}[run.mode]??'Settings')+(direct?' · Codex':' · '+(run.pass??1)+'/'+(run.max_passes??2)) : 'Settings';
+  $('rounds').textContent=run ? ({auto:'Full trust',ask:'Ask first',edits:'Allow edits'}[run.mode]??'Settings') : 'Settings';
   $('activity').hidden=!run;
 }
 function openSettings(){
@@ -141,10 +132,8 @@ $('save-settings').onclick=async()=>{
     $('settings-error').textContent='';
     if(id){
       const changes={};
-      if($('executor').value!==(currentRun.executor||'kiro')) changes.executor=$('executor').value;
-      for(const [field,key] of Object.entries(modelFields)) if(!$(field).parentElement.hidden && $(field).value && $(field).value!==currentRun[key]) changes[key]=$(field).value;
+      for(const [field,key] of Object.entries(modelFields)) if($(field).value && $(field).value!==currentRun[key]) changes[key]=$(field).value;
       if($('mode').value!==currentRun.mode) changes.mode=$('mode').value;
-      if(Number($('passes').value)!==Math.min(5,currentRun.max_passes)) changes.max_passes=Number($('passes').value);
       const {run}=await api('POST','teams/'+id+'/settings',changes);
       if(selected!==id)return;
       syncRun(run);
@@ -156,17 +145,17 @@ $('save-settings').onclick=async()=>{
     await refresh();
   }catch(e){$('settings-error').textContent=e.message;}finally{save.disabled=false;}
 };
-for(const action of ['review','resume','handoff']) $(action).onclick=async()=>{
+$('resume').onclick=async()=>{
   const id=selected,version=selection;
   if(!id||pendingActions.has(id))return;
   pendingActions.add(id);
-  $('handoff').disabled=$('resume').disabled=$('review').disabled=true;
+  $('resume').disabled=true;
   error(null);
   refreshToken=null;
   reads.delete(id);
   let failure;
   try{
-    const {run}=await api('POST','teams/'+id+'/'+action,action==='handoff'?{lead:currentRun.lead==='codex'?'antigravity':'codex'}:{});
+    const {run}=await api('POST','teams/'+id+'/resume',{});
     if(selected===id)syncRun(run);
   }catch(e){failure=e;}
   finally{
@@ -181,8 +170,8 @@ for(const action of ['review','resume','handoff']) $(action).onclick=async()=>{
         }catch{}
       }
       if(selected===id){
-        $('handoff').disabled=$('resume').disabled=$('review').disabled=pendingActions.has(id);
-        if(failure && selection===version && !(action==='resume' && active.includes(currentRun?.status)))error(failure);
+        $('resume').disabled=pendingActions.has(id);
+        if(failure && selection===version && !active.includes(currentRun?.status))error(failure);
         void refresh(true);
       }
     }
@@ -203,7 +192,7 @@ async function inspectMember(s,changes){
   $('inspection-latest').hidden=false;
   $('inspection-latest').textContent=changes?'End ↓':'Latest ↓';
   const dialog=$('inspection'),body=$('inspection-body');
-  $('inspection-title').textContent=(s.agent==='antigravity'?'AGY':s.agent==='kiro'?'Kiro':s.agent==='cursor'?'Cursor':'Codex')+(changes?' · Changes':' · Activity');
+  $('inspection-title').textContent=(s.agent==='antigravity'?'AGY':s.agent==='cursor'?'Cursor':s.agent)+(changes?' · Changes':' · Activity');
   body.textContent='Loading…';
   dialog.showModal();
   try {
@@ -244,38 +233,33 @@ syncRun(null);
 function error(e){$('error').hidden=!e;$('error').textContent=e?.message??'';}
 function node(tag,text){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;return e;}
 function button(text,fn){const b=node('button',text);b.type='button';b.onclick=()=>Promise.resolve().then(fn).catch(error);return b;}
-async function api(method,path,body){const r=await fetch('/api/'+path,{method,...(method==='GET'?{cache:'no-store',signal:AbortSignal.timeout(20000)}:{}),headers:{...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(r.status===404 && /\/(review|settings)$/.test(path))throw new Error('The workspace update will activate when running jobs finish. Your settings have not changed.');if(!r.ok)throw new Error(d.error??`HTTP ${r.status}`);return d;}
+async function api(method,path,body){const r=await fetch('/api/'+path,{method,...(method==='GET'?{cache:'no-store',signal:AbortSignal.timeout(20000)}:{}),headers:{...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'X-CSRF-Token':csrf}:{})},...(body?{body:JSON.stringify(body)}:{})});const d=await r.json();if(r.status===404 && /\/settings$/.test(path))throw new Error('The workspace update will activate when running jobs finish. Your settings have not changed.');if(!r.ok)throw new Error(d.error??`HTTP ${r.status}`);return d;}
 function updateSend(){$('send').disabled=!backendAvailable||sending||(!selected&&!ready)||(!$('prompt').value.trim()&&!pending.length);}
 let teamAgents=[];
-function showExecutor(){
-  const executor=$('executor').value;
-  for(const id of ['kiro','cursor']) $(id+'-model').parentElement.hidden=id!==executor;
-  const required=['antigravity',executor,'codex'];
+function checkReady(){
+  const required=['antigravity','cursor'];
   const missing=required.filter(id=>!teamAgents.some(a=>a.id===id && a.available && a.models.length));
   ready=!missing.length;
   $('setup').textContent=ready?'Team accounts connected. Choose a model for each role.':
     missing.map(id=>teamAgents.find(a=>a.id===id)?.reason || id+' unavailable').join('\n');
   updateSend();
 }
-$('executor').onchange=showExecutor;
 async function configuration(){
   if(configLoading)return;
   configLoading=true;
   try{
     const c=await api('GET','teams/config');
     teamAgents=c.agents;
-    for(const [id,agent] of [['agy-model','antigravity'],['kiro-model','kiro'],['cursor-model','cursor'],['codex-model','codex']]){
+    for(const [id,agent] of [['agy-model','antigravity'],['cursor-model','cursor']]){
       const a=teamAgents.find(x=>x.id===agent),old=$(id).value;
       $(id).replaceChildren();
-      const option=$('executor').querySelector('option[value="'+agent+'"]');
-      if(option)option.disabled=!a?.available||!a.models.length;
       if(!a)continue;
       for(const m of a.models) $(id).append(new Option(m.name,m.id));
       $(id).dataset.initial=a.defaultModel;
       $(id).value=a.models.some(m=>m.id===old)?old:a.defaultModel;
     }
     if(currentRun && $('settings').hidden) loadSettings(currentRun);
-    showExecutor();
+    checkReady();
     if(!ready&&!selected){$('settings').hidden=false;$('settings-button').setAttribute('aria-expanded','true');}
   }finally{configLoading=false;}
 }
@@ -289,8 +273,8 @@ function updateJumpLatest(){const root=document.scrollingElement;$('jump-latest'
 $('jump-latest').onclick=(event)=>window.scrollTo({top:document.scrollingElement.scrollHeight,behavior:event.detail===0||window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});
 window.addEventListener('scroll',updateJumpLatest,{passive:true});window.addEventListener('resize',updateJumpLatest);
 const chatResize=new ResizeObserver(updateJumpLatest);chatResize.observe(document.body);chatResize.observe($('messages'));chatResize.observe($('composer'));
-function renderMessages(messages){const signature=JSON.stringify(messages);if(signature===lastMessages)return;lastMessages=signature;const follow=!$('messages').children.length||window.innerHeight+window.scrollY>=document.body.scrollHeight-180;const existing=new Map([...$('messages').children].map((e)=>[e.dataset.id,e]));for(const m of messages){let row=existing.get(m.id);existing.delete(m.id);if(!row){row=node('article');row.dataset.id=m.id;row.className=`message ${m.role}`;row.append(node('span',m.role==='agy'?'AGY':m.role==='codex'?'Codex':m.role==='user'?'You':'Team'));row.firstChild.className='sender';
-if(['agy','codex'].includes(m.role)){
+function renderMessages(messages){const signature=JSON.stringify(messages);if(signature===lastMessages)return;lastMessages=signature;const follow=!$('messages').children.length||window.innerHeight+window.scrollY>=document.body.scrollHeight-180;const existing=new Map([...$('messages').children].map((e)=>[e.dataset.id,e]));for(const m of messages){let row=existing.get(m.id);existing.delete(m.id);if(!row){row=node('article');row.dataset.id=m.id;row.className=`message ${m.role}`;row.append(node('span',m.role==='agy'?'AGY':m.role==='user'?'You':'Team'));row.firstChild.className='sender';
+if(m.role==='agy'){
   row.firstChild.classList.add('reply-byline');
   if(m.ts)row.firstChild.append(node('time',new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})));
   const copy=button('Copy',async()=>{
@@ -299,7 +283,7 @@ if(['agy','codex'].includes(m.role)){
   });
   copy.className='reply-copy';row.firstChild.append(copy);
 }
-row.append(node('div'));$('messages').append(row);}if(row.lastText!==m.text){row.lastText=m.text;if(['agy','codex'].includes(m.role))row.children[1].replaceChildren(renderMarkdown(m.text));else row.children[1].textContent=m.text;}if(m.role==='user'&&!row.querySelector('.receipt')){const receipt=node('small',m.ts?new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'Sent');receipt.className='receipt';row.append(receipt);}for(const a of m.attachments??[]){if(row.querySelector(`[data-path="${CSS.escape(a.path)}"]`))continue;const item=a.kind==='image'?node('img'):node('span',a.name);item.dataset.path=a.path;if(a.kind==='image'){item.alt=a.name;item.src=`/api/teams/${selected}/image?path=${encodeURIComponent(a.path)}`;}row.append(item);}}for(const stale of existing.values())stale.remove();$('empty').hidden=messages.length>0;if(follow)window.scrollTo(0,document.body.scrollHeight);}
+row.append(node('div'));$('messages').append(row);}if(row.lastText!==m.text){row.lastText=m.text;if(m.role==='agy')row.children[1].replaceChildren(renderMarkdown(m.text));else row.children[1].textContent=m.text;}if(m.role==='user'&&!row.querySelector('.receipt')){const receipt=node('small',m.ts?new Date(m.ts).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'Sent');receipt.className='receipt';row.append(receipt);}for(const a of m.attachments??[]){if(row.querySelector(`[data-path="${CSS.escape(a.path)}"]`))continue;const item=a.kind==='image'?node('img'):node('span',a.name);item.dataset.path=a.path;if(a.kind==='image'){item.alt=a.name;item.src=`/api/teams/${selected}/image?path=${encodeURIComponent(a.path)}`;}row.append(item);}}for(const stale of existing.values())stale.remove();$('empty').hidden=messages.length>0;if(follow)window.scrollTo(0,document.body.scrollHeight);}
 const legacyDetails=new Map();
 function memberActive(s){return s.jobs.some(j=>['running','queued'].includes(j.status));}
 async function loadDetails(team,liveOnly=false){
@@ -324,11 +308,11 @@ async function checkProgress(id){
   $('inspection-title').textContent='Team status';
   $('inspection-latest').hidden=true;
   body.replaceChildren();
-  body.append(node('p','Round '+(team.run.pass??1)+' of '+(team.run.max_passes??2)+' · '+team.run.status.replaceAll('_',' ')));
+  body.append(node('p',team.run.status.replaceAll('_',' ')));
   const running=team.members.filter(memberActive);
   if(!running.length)body.append(node('p',team.run.detail||'No running jobs.'));
   for(const s of running){
-    const name={antigravity:'AGY',kiro:'Kiro',cursor:'Cursor',codex:'Codex'}[s.agent]??s.agent;
+    const name={antigravity:'AGY',cursor:'Cursor'}[s.agent]??s.agent;
     const card=node('section');
     const action=s.activity?.data?.title;
     const job=s.jobs.find(j=>['running','queued'].includes(j.status));
@@ -360,7 +344,7 @@ function renderProgress(team,chat){
  updates.sort((a,b)=>String(b.event.ts??'').localeCompare(String(a.event.ts??'')));
  const latest=updates[0],last=chat.messages.at(-1);
  const prefix=last?.role==='user'?'Message sent · ':'';
- if(latest){const label=latest.agent==='antigravity'?'AGY':latest.agent==='kiro'?'Kiro':latest.agent==='cursor'?'Cursor':'Codex';const event=latest.event;const age=event.ts?Math.max(0,Math.floor((Date.now()-Date.parse(event.ts))/1000)):0;const work=event.type==='tool'?summarizeAction(event.data.title??'Working'):event.type==='error'?'Reported an error':'Preparing a reply';box.textContent=`${prefix}${label}: ${work} · updated ${age}s ago`;}
+ if(latest){const label=latest.agent==='antigravity'?'AGY':latest.agent==='cursor'?'Cursor':latest.agent;const event=latest.event;const age=event.ts?Math.max(0,Math.floor((Date.now()-Date.parse(event.ts))/1000)):0;const work=event.type==='tool'?summarizeAction(event.data.title??'Working'):event.type==='error'?'Reported an error':'Preparing a reply';box.textContent=`${prefix}${label}: ${work} · updated ${age}s ago`;}
  else box.textContent=prefix+'Waiting for the agent’s next update…';
  $('activity-label').textContent=`Team · ${running.length} active`;
 }
@@ -443,7 +427,7 @@ async function refresh(force=false){
     if(backendAvailable&&!team.members.some(s=>s.activity))await loadDetails(team,true);
     if(!current())return;
     if(older(chat.run,currentRun))return;
-    team.members.reverse().sort((a,b)=>Number(memberActive(b))-Number(memberActive(a)));renderProgress(team,chat);if(!backendAvailable)error(null);const workers=team.members.filter((s)=>['kiro','cursor'].includes(s.agent)&&s.jobs.some((j)=>['queued','running'].includes(j.status)));$('status').textContent=workers.length?('AGY · '+(workers[0].agent==='cursor'?'Cursor':'Kiro')+' is working'):chat.run.status==='working'?( /waiting|queued/.test(chat.run.detail||'') ? chat.run.detail : chat.run.lead==='codex'?'Codex is working':'AGY is working'):chat.run.status==='reviewing'||chat.run.status==='fixing'?'Codex is reviewing':chat.run.status==='needs_attention'?chat.run.detail:'Ready for your message';$('stop').hidden=!active.includes(chat.run.status);if(!backendAvailable)$('activity').open=true;$('hint').textContent=!backendAvailable?'Live view · messaging reconnects after the backend update':active.includes(chat.run.status)?chat.run.lead==='codex'?'Codex is leading. Send a message to steer the work.':'Send another message to steer AGY. Any obsolete worker task will be stopped.':'Images: paste or attach · Enter to send · Shift+Enter for a new line';const sig=JSON.stringify(team.members.map((s)=>({id:s.id,agent:s.agent,model:s.model,jobs:s.jobs.map((j)=>j.status),approvals:s.approvals,latest:s.activity?.seq??s.liveDetail?.events?.at(-1)?.seq})));if(sig!==lastActivity){lastActivity=sig;$('members').replaceChildren();$('approvals').replaceChildren();for(const s of team.members){const row=node('div');row.append(node('strong',({antigravity:'AGY · Lead',kiro:'Kiro · Worker',cursor:'Cursor · Worker',codex:'Codex · Review'})[s.agent]+' · '+(s.jobs.at(-1)?.status??'idle')),node('small',s.model));row.className='member';if(s.activity?.data?.title)row.append(node('p',summarizeAction(s.activity.data.title)));if(s.liveDetail){const events=s.liveDetail.events??[];const latest=events.filter((e)=>e.type==='tool').at(-1);if(latest)row.append(node('p',latest.data.title??''));const reply=events.filter((e)=>e.type==='assistant').map((e)=>e.data.text??'').join('');if(reply){row.append(renderMarkdown(reply.slice(-1200)));}}if(s.activity?.ts)row.append(node('time',new Date(s.activity.ts).toLocaleString()));row.append(button('Transcript',()=>inspectMember(s,false)),button('Changes',()=>inspectMember(s,true)));$('members').append(row);for(const a of s.approvals){const box=node('div');box.className='approval';
+    team.members.reverse().sort((a,b)=>Number(memberActive(b))-Number(memberActive(a)));renderProgress(team,chat);if(!backendAvailable)error(null);const workers=team.members.filter((s)=>s.agent==='cursor'&&s.jobs.some((j)=>['queued','running'].includes(j.status)));$('status').textContent=workers.length?'AGY · Cursor is working':chat.run.status==='working'?(/waiting|queued/.test(chat.run.detail||'')?chat.run.detail:'AGY is working'):chat.run.status==='needs_attention'?chat.run.detail:'Ready for your message';$('stop').hidden=!active.includes(chat.run.status);if(!backendAvailable)$('activity').open=true;$('hint').textContent=!backendAvailable?'Live view · messaging reconnects after the backend update':active.includes(chat.run.status)?'Send another message to steer AGY. Any obsolete worker task will be stopped.':'Images: paste or attach · Enter to send · Shift+Enter for a new line';const sig=JSON.stringify(team.members.map((s)=>({id:s.id,agent:s.agent,model:s.model,jobs:s.jobs.map((j)=>j.status),approvals:s.approvals,latest:s.activity?.seq??s.liveDetail?.events?.at(-1)?.seq})));if(sig!==lastActivity){lastActivity=sig;$('members').replaceChildren();$('approvals').replaceChildren();for(const s of team.members){const row=node('div');const roleLabel=({antigravity:'AGY · Lead',cursor:'Cursor · Worker'})[s.agent]??s.agent;row.append(node('strong',roleLabel+' · '+(s.jobs.at(-1)?.status??'idle')),node('small',s.model));row.className='member';if(s.activity?.data?.title)row.append(node('p',summarizeAction(s.activity.data.title)));if(s.liveDetail){const events=s.liveDetail.events??[];const latest=events.filter((e)=>e.type==='tool').at(-1);if(latest)row.append(node('p',latest.data.title??''));const reply=events.filter((e)=>e.type==='assistant').map((e)=>e.data.text??'').join('');if(reply){row.append(renderMarkdown(reply.slice(-1200)));}}if(s.activity?.ts)row.append(node('time',new Date(s.activity.ts).toLocaleString()));row.append(button('Transcript',()=>inspectMember(s,false)),button('Changes',()=>inspectMember(s,true)));$('members').append(row);for(const a of s.approvals){const box=node('div');box.className='approval';
 const request=node('details');request.append(node('summary',a.title),node('pre',a.detail));
 box.append(node('strong','Approval requested · '+s.agent),request);for(const[label,decision]of[['Approve once','approve'],['Deny','deny']])box.append(button(label,async()=>{await api('POST',`approvals/${a.id}`,{decision,session_id:s.id});await refresh();}));$('approvals').append(box);}}}updateSend();}
   catch(e){
@@ -459,8 +443,6 @@ box.append(node('strong','Approval requested · '+s.agent),request);for(const[la
   }
 }
 let usageLoading=false,lastUsageAt=0;
-function usd(value){return '$'+Number(value??0).toFixed(4);}
-function costLabel(metric){return !metric?.samples?'No tokens reported':(metric.unpriced?'Known cost '+usd(metric.usd)+' + unpriced usage':usd(metric.usd));}
 async function refreshUsage(fresh=false){
  if(usageLoading||document.hidden)return;const target=selected;
  usageLoading=true;
@@ -468,25 +450,9 @@ async function refreshUsage(fresh=false){
   const query=new URLSearchParams();if(selected)query.set('team',selected);if(fresh)query.set('fresh','1');
   const d=await api('GET','teams/usage?'+query);if(target!==selected)return;lastUsageAt=Date.now();
   const panel=$('team-usage');panel.replaceChildren();
-  const gpt=node('section');gpt.className='usage-card';gpt.append(node('h3','GPT · Amazon Bedrock'),node('div',costLabel(d.gpt.month)));gpt.children[1].className='cost';gpt.append(node('p','Estimated this month (UTC)'),node('p','Today: '+costLabel(d.gpt.today)));
-  if(d.gpt.conversation)gpt.append(node('p','This chat: '+costLabel(d.gpt.conversation)));
-  gpt.append(node('p',`${Number(d.gpt.month.input).toLocaleString()} input · ${Number(d.gpt.month.output).toLocaleString()} output tokens`));
-  if(d.gpt.unreportedJobs)gpt.append(node('p',`${d.gpt.unreportedJobs} GPT job(s) have no token report.`));
-  if(d.gpt.month.partial)gpt.append(node('p','Some earlier tokens could not be recovered.'));
-  if(d.gpt.models?.length){
-    gpt.append(node('h4','All recorded usage'));
-    for(const model of d.gpt.models)gpt.append(node('p',model.model.replace(/^(global\.|us\.)?openai\./,'')+' · '+usd(model.usd)));
-  }
-  gpt.append(node('p',d.gpt.note));const source=node('a','AWS pricing');source.href='https://aws.amazon.com/bedrock/pricing/';source.target='_blank';source.rel='noopener noreferrer';gpt.append(source);
-  if(d.gpt.models?.some(m=>m.model.endsWith('gpt-6.3-astra'))){
-    const link=node('a','Astra 6.3 rates');
-    link.href='https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-openai-gpt-6-3-astra.html';
-    link.target='_blank';link.rel='noopener noreferrer';gpt.append(' · ',link);
-  }
-  panel.append(gpt);
-  for(const id of ['antigravity','kiro','cursor']){const a=d.usage.find(x=>x.agent===id);const card=node('section');card.className='usage-card';card.append(node('h3',(id==='kiro'?'Kiro':id==='cursor'?'Cursor':'AGY')+(a?.plan?' · '+a.plan:'')));if(a?.account)card.append(node('p',a.account));if(!a?.ok)card.append(node('p',a?.error??'Usage unavailable'));for(const meter of a?.meters??[]){card.append(node('p',meter.label+(meter.usedPercent===null?'':` · ${meter.usedPercent}% used`)));if(meter.usedPercent!==null){const progress=node('progress');progress.max=100;progress.value=meter.usedPercent;progress.setAttribute('aria-label',meter.label);card.append(progress);}if(meter.detail)card.append(node('p',meter.detail));if(meter.resetsAt)card.append(node('p','Resets '+new Date(meter.resetsAt).toLocaleString()));}if(a?.note)card.append(node('p',a.note));panel.append(card);}
+  for(const id of ['antigravity','cursor']){const a=d.usage.find(x=>x.agent===id);const card=node('section');card.className='usage-card';card.append(node('h3',(id==='cursor'?'Cursor':'AGY')+(a?.plan?' · '+a.plan:'')));if(a?.account)card.append(node('p',a.account));if(!a?.ok)card.append(node('p',a?.error??'Usage unavailable'));for(const meter of a?.meters??[]){card.append(node('p',meter.label+(meter.usedPercent===null?'':` · ${meter.usedPercent}% used`)));if(meter.usedPercent!==null){const progress=node('progress');progress.max=100;progress.value=meter.usedPercent;progress.setAttribute('aria-label',meter.label);card.append(progress);}if(meter.detail)card.append(node('p',meter.detail));if(meter.resetsAt)card.append(node('p','Resets '+new Date(meter.resetsAt).toLocaleString()));}if(a?.note)card.append(node('p',a.note));panel.append(card);}
   const percent=(id)=>{const a=d.usage.find(x=>x.agent===id),p=a?.meters?.[0]?.usedPercent;return typeof p==='number'?p+'% used':'unavailable';};
-  $('usage-summary').textContent=`Usage · GPT ${costLabel(d.gpt.month)} this month · AGY ${percent('antigravity')} · Kiro ${percent('kiro')} · Cursor ${percent('cursor')}`;
+  $('usage-summary').textContent=`Usage · AGY ${percent('antigravity')} · Cursor ${percent('cursor')}`;
  }catch(e){$('usage-summary').textContent='Usage · waiting for the backend update';$('team-usage').textContent=e.message;}
  finally{usageLoading=false;if(target!==selected)refreshUsage();}
 }
@@ -609,7 +575,7 @@ $('composer').onsubmit=async(e)=>{e.preventDefault();await reading;if(sending||(
     if($('prompt').value===text){$('prompt').value='';resizePrompt();}
     return;
   }
-  const payload={prompt:text,attachments:files.map(({name,mime,data})=>({name,mime,data}))};if(selected)await api('POST',`teams/${selected}/messages`,payload);else{const {run}=await api('POST','teams',{...payload,chat:true,project:$('project').value,agy_model:$('agy-model').value,executor:$('executor').value,[$('executor').value+'_model']:$($('executor').value+'-model').value,codex_model:$('codex-model').value,mode:$('mode').value,max_passes:Number($('passes').value),worktree:$('worktree').checked});drafts.delete(null);selected=run.id;syncRun(run);$('project').disabled=true;}if($('prompt').value===text){$('prompt').value='';resizePrompt();}pending=pending.filter((f)=>!files.includes(f));renderPending();reads.delete(selected);void refreshList();await refresh(true);window.scrollTo(0,document.body.scrollHeight);}catch(e){error(e);}finally{sending=false;updateSend();}};
+  const payload={prompt:text,attachments:files.map(({name,mime,data})=>({name,mime,data}))};if(selected)await api('POST',`teams/${selected}/messages`,payload);else{const {run}=await api('POST','teams',{...payload,chat:true,project:$('project').value,agy_model:$('agy-model').value,executor:'cursor',cursor_model:$('cursor-model').value,mode:$('mode').value,worktree:$('worktree').checked});drafts.delete(null);selected=run.id;syncRun(run);$('project').disabled=true;}if($('prompt').value===text){$('prompt').value='';resizePrompt();}pending=pending.filter((f)=>!files.includes(f));renderPending();reads.delete(selected);void refreshList();await refresh(true);window.scrollTo(0,document.body.scrollHeight);}catch(e){error(e);}finally{sending=false;updateSend();}};
 (async()=>{
   const [b,available]=await Promise.all([api('GET','bootstrap'),checkBackend(),refreshList()]);
   csrf=b.csrf;

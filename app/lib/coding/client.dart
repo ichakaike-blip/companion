@@ -176,12 +176,6 @@ class CodingClient {
   Future<void> configureTeam(String id, Map<String,dynamic> changes) async {
     await _call('POST','/api/teams/${Uri.encodeComponent(id)}/settings',body:changes);
   }
-  Future<void> handoffTeam(String id, String lead) async {
-    await _call('POST','/api/teams/${Uri.encodeComponent(id)}/handoff',body:{'lead':lead});
-  }
-  Future<void> reviewTeam(String id) async {
-    await _call('POST','/api/teams/${Uri.encodeComponent(id)}/review',body:const {});
-  }
   Future<void> teamAction(String id, {required bool resume}) async {
     await _call('POST', '/api/teams/${Uri.encodeComponent(id)}/${resume ? 'resume' : 'cancel'}', body: const {});
   }
@@ -219,7 +213,7 @@ class CodingClient {
       (await postMessage(sessionId, prompt, needsEmulator: needsEmulator)).job;
 
   /// Sends a prompt with optional files. With `steer`, a message sent while the agent works goes into the
-  /// running turn (Codex) or replaces it (Kiro, Antigravity) instead of queueing; `steered` says which.
+  /// running turn (Antigravity) or replaces it (Cursor) instead of queueing; `steered` says which.
   Future<SentMessage> postMessage(String sessionId, String prompt, {bool needsEmulator = false, List<OutgoingFile> files = const [], bool steer = false}) async {
     final r = await _call(
       'POST',
@@ -237,12 +231,10 @@ class CodingClient {
     return SentMessage(Job.fromJson(_map(m['job'])), m['steered'] is String ? m['steered'] as String : null);
   }
 
-  /// Plan meters plus the same Amazon Bedrock GPT estimate shown in Team.
-  /// [sessionId] prices that individual chat alongside the month and today totals.
-  Future<({List<AgentUsage> agents, Map<String, dynamic>? gpt})> usage({bool fresh = false, String? sessionId}) async {
+  /// Plan meters for Antigravity and Cursor.
+  Future<List<AgentUsage>> usage({bool fresh = false, String? sessionId}) async {
     final body = _map(await _call('GET', '/api/usage', query: {if (fresh) 'fresh': '1', 'session': ?sessionId}, timeout: const Duration(seconds: 60)));
-    final gpt = body['gpt'];
-    return (agents: [for (final u in _items(body, 'usage')) AgentUsage.fromJson(u)], gpt: gpt is Map ? gpt.cast<String, dynamic>() : null);
+    return [for (final u in _items(body, 'usage')) AgentUsage.fromJson(u)];
   }
 
   Future<void> cancelJob(String jobId) => _call('POST', '/api/jobs/${Uri.encodeComponent(jobId)}/cancel', body: const {});

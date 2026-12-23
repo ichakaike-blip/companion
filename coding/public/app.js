@@ -48,7 +48,6 @@
     drawerOpen: false,
     pendingFiles: [],
     usage: null,
-    gpt: null,
     usageLoading: false,
     form: {
       project: '',
@@ -343,27 +342,21 @@
   }
 
   /* -------------------------------------------------------------------------
-   * Default Agent / Model Resolution (Kiro + claude-opus-5.5 default)
+   * Default Agent / Model Resolution (Antigravity default, Cursor fallback)
    * ------------------------------------------------------------------------- */
   function pickDefaultAgent(agents) {
     if (!Array.isArray(agents) || !agents.length) return null;
-    const kiroAvail = agents.find((a) => a.id === 'kiro' && a.available);
-    if (kiroAvail) return kiroAvail;
+    const agyAvail = agents.find((a) => a.id === 'antigravity' && a.available);
+    if (agyAvail) return agyAvail;
     const anyAvail = agents.find((a) => a.available);
     if (anyAvail) return anyAvail;
-    const kiro = agents.find((a) => a.id === 'kiro');
-    return kiro || agents[0];
+    const agy = agents.find((a) => a.id === 'antigravity');
+    return agy || agents[0];
   }
 
   function pickDefaultModel(agent) {
     if (!agent) return '';
     const models = Array.isArray(agent.models) ? agent.models : [];
-    if (agent.id === 'kiro') {
-      const exactOpus55 = models.find((m) => m.id === 'claude-opus-5.5');
-      if (exactOpus55) return exactOpus55.id;
-      const fuzzyOpus55 = models.find((m) => /opus/i.test(`${m.id} ${m.name}`) && /5\.5/.test(`${m.id} ${m.name}`));
-      if (fuzzyOpus55) return fuzzyOpus55.id;
-    }
     if (agent.defaultModel && models.some((m) => m.id === agent.defaultModel)) {
       return agent.defaultModel;
     }
@@ -1215,24 +1208,21 @@
     });
     updateComposerState();
   }
-  function costLabel(metric) {
-    if (!metric || !metric.samples) return 'No tokens reported';
-    const usd = '$' + Number(metric.usd ?? 0).toFixed(4);
-    return metric.unpriced ? 'Known cost ' + usd + ' + unpriced usage' : usd;
-  }
   function paintUsageSummary() {
     const tokens = state.events.findLast((e) => e.type === 'usage' && e.data?.total)?.data.total;
-    const price = state.activeSessionId && state.gpt?.conversation
-      ? costLabel(state.gpt.conversation)
-      : state.gpt?.month
-        ? costLabel(state.gpt.month) + ' this month'
-        : '';
+    const pctFor = (id) => {
+      const a = (state.usage || []).find((x) => x.agent === id);
+      const p = a?.meters?.[0]?.usedPercent;
+      return typeof p === 'number' ? `${Number.isInteger(p) ? p : Number(p).toFixed(1)}%` : null;
+    };
+    const agyPct = pctFor('antigravity');
+    const cursorPct = pctFor('cursor');
+    const meters = [agyPct ? `AGY ${agyPct}` : '', cursorPct ? `Cursor ${cursorPct}` : ''].filter(Boolean).join(' · ');
     const base = tokens ? 'Usage · ' + Number(tokens.totalTokens).toLocaleString() + ' tokens' : 'Usage';
-    $('session-usage').textContent = price ? base + ' · ' + price : base;
-    $('session-breakdown').textContent = [
-      tokens ? ['inputTokens', 'cachedInputTokens', 'outputTokens'].map((k, i) => Number(tokens[k] ?? 0).toLocaleString() + ' ' + ['input', 'cached', 'output'][i]).join(' · ') : '',
-      state.gpt?.today ? 'Today ' + costLabel(state.gpt.today) : '',
-    ].filter(Boolean).join(' · ');
+    $('session-usage').textContent = meters ? base + ' · ' + meters : base;
+    $('session-breakdown').textContent = tokens
+      ? ['inputTokens', 'cachedInputTokens', 'outputTokens'].map((k, i) => Number(tokens[k] ?? 0).toLocaleString() + ' ' + ['input', 'cached', 'output'][i]).join(' · ')
+      : '';
   }
   function pct(v) {
     return v === null || v === undefined ? '—' : `${Number.isInteger(v) ? v : Number(v).toFixed(1)}% used`;
@@ -1251,27 +1241,14 @@
       dom.usageList.appendChild(el('p', { className: 'usage-sub', text: 'Reading usage…' }));
       return;
     }
-    if (state.gpt) {
-      const gpt = state.gpt;
-      const box = el('div', {}, [
-        el('div', { className: 'usage-agent', text: 'GPT · Amazon Bedrock' }),
-        el('div', { className: 'usage-sub', text: costLabel(gpt.month) + ' estimated this month (UTC)' }),
-        el('div', { className: 'usage-sub', text: 'Today: ' + costLabel(gpt.today) }),
-        state.activeSessionId ? el('div', { className: 'usage-sub', text: 'This chat: ' + costLabel(gpt.conversation) }) : null,
-        el('div', { className: 'usage-sub', text: Number(gpt.month?.input ?? 0).toLocaleString() + ' input · ' + Number(gpt.month?.output ?? 0).toLocaleString() + ' output tokens' }),
-        gpt.unreportedJobs ? el('div', { className: 'usage-sub', text: gpt.unreportedJobs + ' GPT job(s) have no token report.' }) : null,
-        ...(gpt.models || []).map((model) => el('div', { className: 'usage-sub', text: String(model.model).replace(/^(global\.|us\.)?openai\./, '') + ' · $' + Number(model.usd ?? 0).toFixed(4) })),
-        gpt.note ? el('div', { className: 'usage-sub', text: gpt.note }) : null,
-      ]);
-      dom.usageList.appendChild(box);
-    }
     for (const a of state.usage || []) {
-      const name = { kiro: 'Kiro', cursor: 'Cursor', antigravity: 'Antigravity', codex: 'Codex' }[a.agent] || a.agent;
+      const name = { antigravity: 'Antigravity', cursor: 'Cursor' }[a.agent] || a.agent;
       const box = el('div', {}, [el('div', { className: 'usage-agent', text: [name, a.plan].filter(Boolean).join(' · ') })]);
+      if (a.account) box.appendChild(el('div', { className: 'usage-sub', text: a.account }));
       if (!a.ok) box.appendChild(el('div', { className: 'usage-sub', text: a.error || 'Not available' }));
       for (const m of a.meters || []) {
         const used = Math.max(0, Math.min(100, Number(m.usedPercent) || 0));
-        const sub = [a.agent === 'kiro' ? m.detail : null, resetText(m.resetsAt)].filter(Boolean).join(' · ');
+        const sub = [m.detail || null, resetText(m.resetsAt)].filter(Boolean).join(' · ');
         box.appendChild(
           el('div', { className: 'usage-meter' }, [
             el('span', { text: m.label }),
@@ -1301,7 +1278,6 @@
       const r = await apiFetch('/api/usage?' + query, { method: 'GET' });
       if (token !== usageGeneration) return;
       state.usage = Array.isArray(r && r.usage) ? r.usage : [];
-      state.gpt = r && r.gpt ? r.gpt : null;
       paintUsageSummary();
     } catch (err) {
       if (token !== usageGeneration) return;
@@ -1867,7 +1843,7 @@
           el('div', { className: 'msg-row msg-assistant' }, [
             el('div', { className: 'msg-bubble' }, [
               el('div',{className:'reply-byline'},[
-                {codex:'Codex',antigravity:'AGY',kiro:'Kiro',cursor:'Cursor'}[state.activeSession.agent]||'Assistant',
+                {antigravity:'AGY',cursor:'Cursor'}[state.activeSession.agent]||'Assistant',
                 item.ts?el('time',{text:formatShortTime(item.ts)}):null,
                 el('button',{type:'button',className:'reply-copy',text:'Copy',onClick:()=>copyText(item.text,'Reply copied')})
               ]),

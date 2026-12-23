@@ -18,8 +18,8 @@ afterAll(async () => {
 
 type S = { id: string };
 const newSession = async (body: Record<string, unknown>, hh = h) => {
-  const agent = (body.agent as string) ?? 'kiro';
-  const model = agent === 'codex' ? 'gpt-fake' : agent === 'cursor' ? 'cursor-test' : 'claude-opus-5.5';
+  const agent = (body.agent as string) ?? 'cursor';
+  const model = agent === 'antigravity' ? 'gemini-3.8-flash-low' : 'cursor-test';
   const r = await hh.call('POST', '/api/sessions', { body: { agent, model, mode: 'ask', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as S;
@@ -41,10 +41,10 @@ const text = (sid: string, jid: string, hh = h) =>
 const decide = (id: string, decision: string, extra: Record<string, unknown> = {}, hh = h) => hh.call('POST', `/api/approvals/${id}`, { body: { decision, ...extra } });
 const approvalsOf = (sid: string, jid: string, hh = h) => hh.store.db.prepare('SELECT * FROM approvals WHERE session_id = ? AND job_id = ?').all(sid, jid) as any[];
 
-const EXPECT_OK: Record<string, string> = { kiro: 'OUTCOME selected:allow_once', cursor: 'OUTCOME selected:allow_once', codex: 'decision=accept' };
+const EXPECT_OK: Record<string, string> = { antigravity: 'OUTCOME selected:allow_once', cursor: 'OUTCOME selected:allow_once' };
 
 describe('remembered approvals: same behaviour for every agent adapter', () => {
-  for (const agent of ['kiro', 'cursor', 'codex'] as const) {
+  for (const agent of ['antigravity', 'cursor'] as const) {
     it(`${agent}: always approve remembers the exact command for this session only; changed/denied/revoked ask again`, async () => {
       const s = await newSession({ project: 'alpha', agent });
       // Turn 1: the card offers "Always approve" with the exact scope.
@@ -310,7 +310,7 @@ describe('grant scope helpers', () => {
     const store = new Store(join(dir, 'owner.db'));
     let owner: string | null = OWNER;
     const runner = new JobRunner(store, {}, { maxJobs: 1, agentPath: '/usr/bin:/bin', emulatorLock: join(dir, 'lock'), assertCwd: (c) => c, owner: () => owner });
-    const sess = store.createSession({ project: 'proj', agent: 'kiro', model: 'm', title: 't', mode: 'ask', cwd: proj, worktree_branch: null, base_branch: null });
+    const sess = store.createSession({ project: 'proj', agent: 'cursor', model: 'm', title: 't', mode: 'ask', cwd: proj, worktree_branch: null, base_branch: null });
     const scope = terminalScope(proj, 'make');
     const r1 = runner.requestApproval(sess.id, 'terminal:1', { kind: 'terminal', title: 't', detail: '', risk: 'medium', scope });
     expect(runner.decide(r1.approval.id, null, 'always', 'intruder@example.com')).toMatch(/verified owner/);

@@ -17,7 +17,7 @@ import type { PermissionMode } from '../db.js';
 export type Verdict = { verdict: 'allow' | 'ask' | 'deny'; risk: 'low' | 'medium' | 'high'; reason: string };
 
 export interface ActionRequest {
-  /** read | search | fetch | edit | delete | move | execute | think | other (ACP kinds; Codex maps onto these) */
+  /** read | search | fetch | edit | delete | move | execute | think | other (ACP kinds) */
   kind: string;
   command?: string | null;
   paths: string[];

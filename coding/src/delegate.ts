@@ -6,14 +6,16 @@ import type { ModelCatalog } from './agents/models.js';
 import { HttpError } from './projects.js';
 import type { Teams } from './teams.js';
 import { clip, redact } from './sanitize.js';
+
 /**
- * "Ask another agent": a Kiro or Antigravity turn gets a small tool server (mcp-delegate.ts) that can start a
- * session for another agent in the same checkout and read its reply. Each running parent job has its own token;
+ * "Ask another agent": an Antigravity or Cursor turn gets a small tool server (mcp-delegate.ts) that can start
+ * a session for the other agent in the same checkout and read its reply. Each running parent job has its own token;
  * it only works while that job runs. Delegated sessions never get the tool themselves (no chains or loops), use
  * the parent's permission mode, and their approvals show up for the owner like any other session.
  */
-const NAMES: Record<AgentId, string> = { cursor: 'Cursor', kiro: 'Kiro', antigravity: 'Antigravity', codex: 'Codex' };
-const ACP: AgentId[] = ['kiro', 'antigravity', 'cursor'];
+const NAMES: Record<AgentId, string> = { antigravity: 'Antigravity', cursor: 'Cursor' };
+const ACP: AgentId[] = ['antigravity', 'cursor'];
+
 export class Delegations {
   private tokens = new Map<string, Buffer>();
   constructor(
@@ -28,7 +30,7 @@ export class Delegations {
     const tok = randomBytes(24);
     this.tokens.set(jobId, tok);
     const team = this.opts.teams?.forSession(s.id);
-    const others = team && this.opts.teams!.isChat(team.id) ? [team.executor,'codex'] : team ? [team.executor] : (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent && a !== 'antigravity');
+    const others: AgentId[] = team ? ['cursor'] : (Object.keys(NAMES) as AgentId[]).filter((a) => a !== s.agent);
     return [
       {
         name: 'companion',
@@ -38,7 +40,6 @@ export class Delegations {
           { name: 'COMPANION_DELEGATE_URL', value: this.opts.baseUrl },
           { name: 'COMPANION_DELEGATE_JOB', value: jobId },
           { name: 'COMPANION_DELEGATE_TOKEN', value: tok.toString('hex') },
-          ...(team ? [{name:'COMPANION_TEAM_REVIEW',value:'1'}] : []),
           { name: 'COMPANION_DELEGATE_AGENTS', value: others.join(',') },
         ],
       },
@@ -61,35 +62,30 @@ export class Delegations {
     const parentJob = this.store.getJob(parentJobId)!;
     const parent = this.store.getSession(parentJob.session_id)!;
     const agent = b?.agent as AgentId;
-    if (!Object.hasOwn(NAMES,agent) || agent === 'antigravity' || agent === parent.agent) throw new HttpError(400, `agent must be one of ${(Object.keys(NAMES) as AgentId[]).filter((a) => a !== parent.agent && a !== 'antigravity').join(', ')}`);
+    if (!Object.hasOwn(NAMES, agent) || agent === parent.agent)
+      throw new HttpError(400, `agent must be one of ${(Object.keys(NAMES) as AgentId[]).filter((a) => a !== parent.agent).join(', ')}`);
     if (typeof b?.prompt !== 'string' || !b.prompt.trim()) throw new HttpError(400, 'prompt is required');
     if (b.prompt.length > 20_000) throw new HttpError(413, 'prompt too long');
     let team = this.opts.teams?.forSession(parent.id);
     if (team) {
-      if (!['working','reviewing','fixing'].includes(team.status)) throw new HttpError(409, 'Team run is stopped');
-      if (agent==='codex' && parent.agent==='antigravity' && this.opts.teams!.isChat(team.id)) {
-        if (parentJob.status!=='running' || team.active_job!==parentJobId) throw new HttpError(409,'The asking turn has ended');
-        this.store.addEvent(parent.id,parentJobId,'review_request',{text:b.prompt.trim()});
-        return {agent,status:'scheduled',reply:'Codex will review once you finish this turn. Do not wait or repeat the results. End with TEAM_TURN: REVIEW for review only, or TEAM_TURN: WORK for completed implementation.'};
-      }
-      if (agent !== team.executor || parent.agent !== 'antigravity') throw new HttpError(400, `Team coordinator delegates implementation only to ${NAMES[team.executor]}; Codex review is automatic`);
+      if (team.status !== 'working') throw new HttpError(409, 'Team run is stopped');
+      if (agent !== 'cursor' || parent.agent !== 'antigravity') throw new HttpError(400, 'Team coordinator delegates implementation only to Cursor');
     }
     const cat = await (team ? this.opts.teams!.profiles.get(agent) : this.catalog.get(agent));
     if (!cat.available) throw new HttpError(503, `${NAMES[agent]} is not available: ${cat.reason ?? 'unknown reason'}`);
     if (this.store.getJob(parentJobId)?.status !== 'running') throw new HttpError(409, 'The asking turn has ended');
-    if (team && this.opts.teams!.members(team.id).filter((s) => ['kiro','cursor'].includes(s.role) && this.store.delegation(s.id)?.parent_job_id === parentJobId).length >= 12) throw new HttpError(409, 'Worker task limit reached for this pass');
+    if (team && this.opts.teams!.members(team.id).filter((s) => s.role === 'cursor' && this.store.delegation(s.id)?.parent_job_id === parentJobId).length >= 12)
+      throw new HttpError(409, 'Worker task limit reached for this pass');
     if (team) {
-      const busy = this.opts.teams!.members(team.id).filter(s =>
-        ['kiro','cursor'].includes(s.role) && this.store.jobsForSession(s.id).some(j => ['queued','running'].includes(j.status)));
-      const limit = agent === 'kiro' ? 5 : 1;
-      if (busy.length >= limit) throw new HttpError(409, 'Worker concurrency limit reached. Wait for a worker to finish.');
+      const busy = this.opts.teams!.members(team.id).filter((s) => s.role === 'cursor' && this.store.jobsForSession(s.id).some((j) => ['queued', 'running'].includes(j.status)));
+      if (busy.length >= 1) throw new HttpError(409, 'Worker concurrency limit reached. Wait for a worker to finish.');
     }
     if (team) team = this.opts.teams!.get(team.id);
     const last = this.store.getPref(`last_model:${agent}`);
-    if (team && agent !== team.executor) throw new HttpError(409, 'Team executor changed');
-    const selectedModel = team?.executor === 'cursor' ? team.cursor_model : team?.kiro_model;
+    const selectedModel = team ? team.cursor_model : undefined;
     const requested = b.model ?? selectedModel;
-    if (requested !== undefined && (typeof requested !== 'string' || !cat.models.some((m) => m.id === requested))) throw new HttpError(400, 'model is not offered by the selected agent');
+    if (requested !== undefined && (typeof requested !== 'string' || !cat.models.some((m) => m.id === requested)))
+      throw new HttpError(400, 'model is not offered by the selected agent');
     if (team && requested !== selectedModel) throw new HttpError(400, 'Use the executor model selected for this team run');
     const model = requested ?? (last && cat.models.some((m) => m.id === last) ? last : cat.defaultModel);
     const child = this.store.createSession({

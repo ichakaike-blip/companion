@@ -12,9 +12,9 @@ import { JobRunner } from '../src/jobs.js';
 import { Terminal } from '../src/terminal.js';
 import { Results } from '../src/results.js';
 import { AcpAdapter } from '../src/agents/acp.js';
-import { CodexAdapter } from '../src/agents/codex.js';
 import { createApp, listen } from '../src/server.js';
-import type {TeamUsageReader} from '../src/team-usage.js';
+import type { TeamUsageReader } from '../src/team-usage.js';
+import type { UsageReader } from '../src/usage.js';
 import type { Identify } from '../src/auth.js';
 import type { ModelCatalog } from '../src/agents/models.js';
 import { Teams } from '../src/teams.js';
@@ -58,7 +58,7 @@ export interface Harness {
 }
 
 /** `root` reopens an earlier harness's state (a service restart); otherwise a fresh one is created. */
-export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: boolean; maxJobs?: number; approvalTimeoutMs?: number; root?: string } = {}): Promise<Harness> {
+export async function makeHarness(opts: { usage?: UsageReader; teamUsage?: TeamUsageReader; teams?: boolean; maxJobs?: number; approvalTimeoutMs?: number; root?: string } = {}): Promise<Harness> {
   const fresh = !opts.root;
   const root = opts.root ?? mkdtempSync(join(tmpdir(), 'coding-test-'));
   const projectsRoot = join(root, 'projects');
@@ -94,9 +94,7 @@ export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: b
   const node = process.execPath;
   const adapters = {
     cursor: new AcpAdapter('cursor', 'Cursor', node, [join(FIXTURES, 'fake-acp.mjs')]),
-    kiro: new AcpAdapter('kiro', 'Kiro', node, [join(FIXTURES, 'fake-acp.mjs')]),
     antigravity: new AcpAdapter('antigravity', 'Antigravity', node, [join(FIXTURES, 'fake-acp.mjs')], true),
-    codex: new CodexAdapter(node, [join(FIXTURES, 'fake-codex.mjs')]),
   };
   const assertCwd = (c: string) => projects.assertCwd(c);
   let delegations: Delegations | null = null;
@@ -114,11 +112,11 @@ export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: b
   });
   const terminal = new Terminal(store, runner, stateDir, cfg.agentPath, assertCwd);
   const results = new Results(store, reports, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
-  const models = { cursor:['cursor-test'], kiro: ['claude-opus-5.5', 'claude-haiku-5.5', 'bad-model'], codex: ['gpt-fake'], antigravity: ['gemini-3.8-flash-low'] } as const;
+  const models = { cursor: ['cursor-test', 'bad-model'], antigravity: ['gemini-3.8-flash-low', 'gemini-3.8-pro', 'bad-model'] } as const;
   const catalog = {
     get: async (a: keyof typeof models) => ({ available: true, models: models[a].map((id) => ({ id, name: id })), defaultModel: models[a][0], fetchedAt: Date.now() }),
   } as unknown as ModelCatalog;
-  if (opts.teams) teams = new Teams(store, runner, { get: (a) => catalog.get(a), runtime: () => ({}), description: { agyDataDir: root, agyGeminiDir: root, bedrockRegion: 'us-west-2', bedrockProfile: null } } satisfies TeamProfiles);
+  if (opts.teams) teams = new Teams(store, runner, { catalog, get: (a) => catalog.get(a), runtime: () => ({}), description: { agyDataDir: root, agyGeminiDir: root } } satisfies TeamProfiles);
   // The real tool server (TypeScript source run with node's type stripping) calling back to this test server.
   const baseUrl = { v: '' };
   delegations = new Delegations(store, () => runner, catalog, {
@@ -132,7 +130,7 @@ export async function makeHarness(opts: { teamUsage?: TeamUsageReader; teams?: b
   const publicDir = join(root, 'public');
   mkdirSync(publicDir, { recursive: true });
   writeFileSync(join(publicDir, 'index.html'), '<!doctype html><title>Companion Coding</title>');
-  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [], delegations, teams, teamUsage:opts.teamUsage });
+  const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: testIdentify, owner: async () => OWNER, publicDir, tailnetHosts: [], delegations, usage: opts.usage, teams, teamUsage: opts.teamUsage });
   runner.reconcile();
   const server = await listen(app, 'loopback', '127.0.0.1', 0);
   const port = (server.address() as { port: number }).port;

@@ -29,7 +29,7 @@ export interface NotifyOptions {
 }
 
 const TOPIC = /^[A-Za-z0-9_-]{16,64}$/;
-const AGENT_NAMES: Record<string, string> = { kiro: 'Kiro', codex: 'Codex', antigravity: 'Antigravity' };
+const AGENT_NAMES: Record<string, string> = { antigravity: 'Antigravity', cursor: 'Cursor' };
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
 
 export const hashToken = (t: string) => createHash('sha256').update(t).digest('hex');

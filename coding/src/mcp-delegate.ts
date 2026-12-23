@@ -1,5 +1,5 @@
 /**
- * Stdio MCP server given to Kiro and Antigravity turns: tools to hand work to another coding agent on this VM.
+ * Stdio MCP server given to Antigravity and Cursor turns: tools to hand work to the other coding agent on this VM.
  * It only forwards to the Companion Coding service on loopback, with a token bound to the calling job, which
  * stops working when that job ends. The other agent's actions go through the same approvals and mode.
  */
@@ -8,21 +8,21 @@ import { createInterface } from 'node:readline';
 const BASE = process.env.COMPANION_DELEGATE_URL ?? 'http://127.0.0.1:4517';
 const JOB = process.env.COMPANION_DELEGATE_JOB ?? '';
 const TOKEN = process.env.COMPANION_DELEGATE_TOKEN ?? '';
-const AGENTS = (process.env.COMPANION_DELEGATE_AGENTS ?? 'antigravity,codex,kiro').split(',').filter(Boolean);
+const AGENTS = (process.env.COMPANION_DELEGATE_AGENTS ?? 'antigravity,cursor').split(',').filter(Boolean);
 
 const TOOLS = [
   {
     name: 'ask_agent',
     description:
-      (process.env.COMPANION_TEAM_REVIEW ? 'Team Codex is for independent review only. Calling it schedules a review after your turn ends. Do not wait for it. For the executor, omit model to inherit current settings. ' : '') +
       `Hand a task to another coding agent working in this same project on this machine (${AGENTS.join(', ')}). ` +
+      'For Team runs, omit model to inherit the selected Cursor model. ' +
       'It starts a new session for that agent with your instructions, waits up to wait_seconds, and returns its reply. ' +
       'Its file edits and commands follow the same approval rules as yours. If it is still working, call agent_status with the returned session id.',
     inputSchema: {
       type: 'object',
       properties: {
         agent: { type: 'string', enum: AGENTS, description: 'Which agent to ask.' },
-        model: { type: 'string', description: 'Explicit model ID for this worker; team runs use the selected executor model.' },
+        model: { type: 'string', description: 'Explicit model ID for this worker; team runs use the selected Cursor model.' },
         prompt: { type: 'string', description: 'Complete instructions; the other agent does not see this conversation.' },
         wait_seconds: { type: 'integer', minimum: 0, maximum: 600, description: 'How long to wait for it to finish (default 90).' },
       },
@@ -55,7 +55,6 @@ async function call(method: string, path: string, body?: unknown): Promise<any> 
 }
 
 function describe(r: any): string {
-  if(r.status==='scheduled') return r.reply;
   const lines = [`session_id: ${r.session_id}`, `agent: ${r.agent}`, `status: ${r.status}`];
   if (r.pending_approvals?.length) lines.push(`waiting for the owner to approve: ${r.pending_approvals.join('; ')}`);
   if (r.error) lines.push(`error: ${r.error}`);

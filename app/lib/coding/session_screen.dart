@@ -11,7 +11,6 @@ import 'coding_widgets.dart';
 import 'controller.dart';
 import 'models.dart';
 import 'image_clipboard.dart';
-import 'team_usage_panel.dart';
 import 'voice_prompt.dart';
 
 enum _Pane { chat, changes, terminal }
@@ -343,7 +342,7 @@ class _SessionScreenState extends State<SessionScreen> {
                   _Pane.terminal => _terminal(),
                 },
               ),
-              if (_pane == _Pane.chat && (s.tokenUsage != null || widget.controller.gpt != null))
+              if (_pane == _Pane.chat && s.tokenUsage != null)
                 TextButton(
                   onPressed: () => showModalBottomSheet<void>(
                     context: context,
@@ -352,13 +351,6 @@ class _SessionScreenState extends State<SessionScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (widget.controller.gpt != null) ...[
-                            ListTile(title: const Text('GPT · Amazon Bedrock'), subtitle: Text('${widget.controller.gpt!['note'] ?? ''}')),
-                            ListTile(title: const Text('This month'), trailing: Text(bedrockCost(widget.controller.gpt!['month']))),
-                            ListTile(title: const Text('Today'), trailing: Text(bedrockCost(widget.controller.gpt!['today']))),
-                            if (widget.controller.pricedSessionId == s.sessionId)
-                              ListTile(title: const Text('This chat'), trailing: Text(bedrockCost(widget.controller.gpt!['conversation']))),
-                          ],
                           for (final entry in {'inputTokens': 'Input', 'cachedInputTokens': 'Cached input', 'outputTokens': 'Output'}.entries)
                             ListTile(title: Text(entry.value), trailing: Text('${s.tokenUsage?[entry.key] ?? 0}')),
                         ],
@@ -377,14 +369,7 @@ class _SessionScreenState extends State<SessionScreen> {
 
   String _usageLabel() {
     final tokens = s.tokenUsage?['totalTokens'];
-    final gpt = widget.controller.gpt;
-    final chat = widget.controller.pricedSessionId == s.sessionId ? bedrockCost(gpt?['conversation']) : null;
-    final parts = [
-      if (tokens != null) 'Usage · $tokens tokens',
-      if (chat != null) chat,
-      if (tokens == null && gpt != null) 'Usage · ${bedrockCost(gpt['month'])} this month',
-    ];
-    return parts.isEmpty ? 'Usage' : parts.join(' · ');
+    return tokens != null ? 'Usage · $tokens tokens' : 'Usage';
   }
 
   String _subtitle(Session? x) {
@@ -510,7 +495,7 @@ class _SessionScreenState extends State<SessionScreen> {
           padding: const EdgeInsets.symmetric(vertical:10),
           child: Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Row(children:[
-              Text({'antigravity':'AGY','codex':'Codex','cursor':'Cursor','kiro':'Kiro'}[s.session?.agent]??'Assistant',style:const TextStyle(color:Color(0xff146957),fontWeight:FontWeight.w700)),
+              Text({'antigravity':'AGY','cursor':'Cursor'}[s.session?.agent]??'Assistant',style:const TextStyle(color:Color(0xff146957),fontWeight:FontWeight.w700)),
               const Spacer(),
               IconButton(tooltip:'Copy reply',icon:const Icon(Icons.copy_outlined,size:17),onPressed:()=>Clipboard.setData(ClipboardData(text:it.text))),
             ]),

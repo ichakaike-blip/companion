@@ -33,7 +33,7 @@ export function acpPaths(u: any): string[] {
   return [...new Set(out)];
 }
 
-/** Normalises ACP tool kinds (and Kiro's tool names when the kind is missing) to policy kinds. */
+/** Normalises ACP tool kinds (and tool names when the kind is missing) to policy kinds. */
 export function acpKind(kind: unknown, toolName?: string): string {
   // Companion's own "ask another agent" tools (mcp-delegate.ts), whatever kind the CLI labels them with.
   if (/(^|[\/_@ ])ask_agent\b/.test(toolName ?? '')) return 'delegate';
@@ -48,13 +48,13 @@ export function acpKind(kind: unknown, toolName?: string): string {
 }
 
 /**
- * Agent Client Protocol (https://agentclientprotocol.com) adapter. Kiro (`kiro-cli acp`) and Antigravity
- * (`agy acp`) both speak it. No trust/skip-permission flags are passed, so every tool call the CLI does not
- * consider safe arrives as `session/request_permission`, and the answer comes from the server policy or the owner.
+ * Agent Client Protocol (https://agentclientprotocol.com) adapter. Antigravity (`agy acp`) and Cursor
+ * (`cursor-agent acp --trust`) speak it. Tool calls that require approval arrive as `session/request_permission`,
+ * and the answer comes from the server policy or the owner.
  */
 export class AcpAdapter implements Adapter {
   constructor(
-    readonly id: 'kiro' | 'antigravity' | 'cursor',
+    readonly id: 'antigravity' | 'cursor',
     readonly name: string,
     private cmd: string,
     private args: string[],
@@ -77,7 +77,7 @@ export class AcpAdapter implements Adapter {
     peer.onRequest('session/request_permission', async (p: any) => {
       const tc = p?.toolCall ?? {};
       const known = kinds.get(tc.toolCallId) ?? { kind: 'other', title: '' };
-      const toolName = tc?._meta?.kiro?.toolName ?? tc?.name ?? p?._meta?.kiro?.toolName;
+      const toolName = tc?.name ?? tc?._meta?.toolName ?? p?._meta?.toolName;
       const kind = acpKind(tc.kind ?? (known.kind !== 'other' ? known.kind : undefined), toolName ?? known.title);
       const raw = tc.rawInput ?? {};
       const command = typeof raw.command === 'string' ? raw.command : typeof raw.CommandLine === 'string' ? raw.CommandLine : known.command;
@@ -115,7 +115,7 @@ export class AcpAdapter implements Adapter {
           if (u.content?.type === 'text' && typeof u.content.text === 'string') ctx.text(u.content.text);
           break;
         case 'tool_call': {
-          const toolName = u?._meta?.kiro?.toolName ?? u?.name;
+          const toolName = u?.name ?? u?._meta?.toolName;
           const kind = acpKind(u.kind, toolName);
           const command = typeof u.rawInput?.command === 'string' ? u.rawInput.command : undefined;
           kinds.set(u.toolCallId, { kind, title: String(u.title ?? toolName ?? ''), command });

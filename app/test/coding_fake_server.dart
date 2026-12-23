@@ -23,25 +23,24 @@ class FakeCodingServer {
 
   final agents = [
     {
-      'id': 'kiro',
-      'name': 'Kiro',
+      'id': 'antigravity',
+      'name': 'Antigravity',
       'available': true,
-      'defaultModel': 'claude-sonnet-4.5',
+      'defaultModel': 'gemini-3.8-pro',
       'models': [
-        {'id': 'claude-sonnet-4.5', 'name': 'Claude Sonnet 4.5'},
-        {'id': 'claude-opus-5.5', 'name': 'Claude Opus 5.5'},
+        {'id': 'gemini-3.8-pro', 'name': 'Gemini 3.8 Pro'},
+        {'id': 'gemini-3.8-flash-low', 'name': 'Gemini 3.8 Flash'},
       ],
     },
     {
-      'id': 'codex',
-      'name': 'Codex',
+      'id': 'cursor',
+      'name': 'Cursor',
       'available': true,
-      'defaultModel': 'gpt-5',
+      'defaultModel': 'composer-2.5[fast=false]',
       'models': [
-        {'id': 'gpt-5', 'name': 'GPT-5'},
+        {'id': 'composer-2.5[fast=false]', 'name': 'Composer 2.5'},
       ],
     },
-    {'id': 'antigravity', 'name': 'Antigravity', 'available': false, 'defaultModel': '', 'models': [], 'reason': 'not installed'},
   ];
   final projects = [
     {'id': 'companion', 'name': 'companion', 'branch': 'feat/vm-coding', 'dirty': true, 'external': false},
@@ -50,8 +49,8 @@ class FakeCodingServer {
     {
       'id': 's1',
       'project': 'companion',
-      'agent': 'kiro',
-      'model': 'claude-opus-5.5',
+      'agent': 'antigravity',
+      'model': 'gemini-3.8-pro',
       'title': 'Fix login',
       'mode': 'ask',
       'status': 'idle',
@@ -69,24 +68,15 @@ class FakeCodingServer {
   String? steerAnswer;
   List<Map<String, dynamic>> usage = [
     {
-      'agent': 'kiro',
+      'agent': 'antigravity',
+      'account': 'team@example.com',
       'ok': true,
-      'plan': 'KIRO POWER',
+      'plan': 'Antigravity',
       'meters': [
-        {'label': 'Credits this month', 'usedPercent': 37.7, 'detail': '3,774.4 of 10,000 credits', 'resetsAt': '2026-12-01T00:00:00Z'},
+        {'label': 'Gemini models, weekly', 'usedPercent': 25.0, 'detail': 'Shared allowance across 3 models', 'resetsAt': '2026-12-26T00:00:00Z'},
       ],
-      'note': 'Overages: disabled',
+      'note': 'Google account',
     },
-    {
-      'agent': 'codex',
-      'ok': true,
-      'plan': 'plus',
-      'meters': [
-        {'label': 'Weekly window (7-day)', 'usedPercent': 100, 'resetsAt': '2026-11-24T10:00:00Z'},
-      ],
-      'note': "You're out of Codex messages",
-    },
-    {'agent': 'antigravity', 'ok': false, 'meters': [], 'error': 'agy not signed in'},
     {
       'agent': 'cursor',
       'ok': true,
@@ -183,15 +173,20 @@ class FakeCodingServer {
     }
     if (path == '/api/projects') return _json({'projects': projects});
     if (path == '/api/teams/usage') {
-      final metric={'usd':0.7945539,'samples':28,'input':1964379,'output':3532,'unpriced':0};
-      return _json({'usage':[{'agent':'antigravity','account':'team@example.com','ok':true,'plan':'Antigravity','meters':[{'label':'Gemini models, weekly','usedPercent':100.0}]},{'agent':'kiro','ok':true,'plan':'KIRO POWER','meters':[{'label':'Credits this month','usedPercent':39.2,'detail':'3919.59 of 10000 credits'}]},{'agent':'cursor','ok':true,'plan':'Plus','meters':[{'label':'Included usage','usedPercent':14.2}]}], 'gpt':{'month':metric,'today':metric,'conversation':metric,'note':'Estimate, not the AWS invoice','unreportedJobs':0}});
+      return _json({
+        'usage': [
+          {'agent': 'antigravity', 'account': 'team@example.com', 'ok': true, 'plan': 'Antigravity', 'meters': [{'label': 'Gemini models, weekly', 'usedPercent': 25.0}]},
+          {'agent': 'cursor', 'ok': true, 'plan': 'Plus', 'meters': [{'label': 'Included usage', 'usedPercent': 14.2}]},
+        ],
+        'checkedAt': '2026-12-23T21:00:00Z',
+      });
     }
-    if (path == '/api/teams/config') return _json({'agents': agents, 'profiles': {'bedrockRegion': 'us-west-2'}});
+    if (path == '/api/teams/config') return _json({'agents': agents, 'profiles': {'agyDataDir': '/state/team-gemini/antigravity-cli'}});
     if (path == '/api/teams' && req.method == 'GET') return _json({'runs': const []});
     if (path == '/api/teams' && req.method == 'POST') return _json({'run': {'id': 'team1'}}, 201);
     if (path == '/api/teams/team1/chat') return _json({'messages': teamMessages});
     if (path == '/api/teams/team1/messages') return _json({'run': {'id':'team1'}},202);
-    if (path == '/api/teams/team1') return _json({'run': {'id':'team1','title':'Parser','status':'working','pass':1,'max_passes':2,'detail':'AGY working'}, 'members': const []});
+    if (path == '/api/teams/team1') return _json({'run': {'id':'team1','title':'Parser','status':'working','pass':1,'max_passes':1,'detail':'AGY working'}, 'members': const []});
     if (path == '/api/teams/team1/cancel' || path == '/api/teams/team1/resume') return _json({'run': {'id':'team1'}});
     if (path == '/api/teams/draft/voice' || path == '/api/teams/team1/voice') {
       final action = (jsonDecode(body) as Map)['action'];
@@ -200,7 +195,7 @@ class FakeCodingServer {
       if (action == 'finish') return _json({'transcript': 'Fix parser', 'prompt': 'Fix parser'});
       return _json({});
     }
-    if (path == '/api/usage') return _json({'usage': usage, 'gpt': {'month': {'usd': 0.7946, 'samples': 28, 'input': 1964379, 'output': 3532, 'unpriced': 0}, 'today': {'usd': 0.01, 'samples': 1, 'input': 10, 'output': 2, 'unpriced': 0}, 'conversation': req.url.queryParameters['session'] == null ? null : {'usd': 0.1250, 'samples': 2, 'input': 100, 'output': 20, 'unpriced': 0}, 'models': [{'model': 'global.openai.gpt-6.2-sol', 'usd': 0.7946}], 'unreportedJobs': 0, 'note': 'Estimate, not the AWS invoice'}});
+    if (path == '/api/usage') return _json({'usage': usage});
     if (path == '/api/agents') return _json({'agents': agents});
     if (path == '/api/results') {
       return _json({

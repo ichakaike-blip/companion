@@ -128,10 +128,9 @@ export class JobRunner {
     return undefined;
   }
   /**
-   * A message sent while the agent is working. Codex adds it to the running turn (turn/steer). Kiro and
-   * Antigravity have no way to add to a running turn over ACP, so the current turn is stopped and the message
-   * runs next in the same conversation (the agent resumes its own history). Returns null when nothing is running,
-   * so the caller queues it normally.
+   * A message sent while the agent is working. Antigravity accepts a new prompt mid-turn; agents without
+   * mid-turn steering stop the current turn and run the message next in the same conversation. Returns null
+   * when nothing is running, so the caller queues it normally.
    */
   async steer(session: SessionRow, prompt: string, shown: string, files: AttachedFile[]): Promise<{ how: 'added' | 'interrupted'; job: JobRow } | null> {
     const cur = this.runningJob(session.id);
@@ -584,7 +583,7 @@ export function acquireFlock(path: string, signal: AbortSignal): Promise<() => v
 function killGroupIfAgent(pid: number) {
   try {
     const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8');
-    if (!/(kiro-cli|codex|agy|cursor-agent)/.test(cmd)) return;
+    if (!/(agy|cursor-agent)/.test(cmd)) return;
     process.kill(-pid, 'SIGKILL');
   } catch {}
 }

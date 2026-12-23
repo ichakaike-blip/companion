@@ -127,7 +127,7 @@ void main() {
     await done(t, c);
   });
 
-  testWidgets('Coding tab shows plan usage for each agent', (t) async {
+  testWidgets('Coding tab shows plan usage for Antigravity and Cursor only', (t) async {
     t.view.physicalSize = const Size(390 * 3, 2400 * 3);
     t.view.devicePixelRatio = 3;
     addTearDown(t.view.reset);
@@ -138,17 +138,12 @@ void main() {
     await settle(t);
     await t.scrollUntilVisible(find.text('Plan usage'), 200, scrollable: find.byType(Scrollable).first);
     await settle(t);
-    expect(find.text('GPT · Amazon Bedrock'), findsOneWidget);
-    expect(find.textContaining('\$0.7946 estimated this month'), findsOneWidget);
-    expect(find.text('Kiro · KIRO POWER'), findsOneWidget);
+    expect(find.text('GPT · Amazon Bedrock'), findsNothing);
+    expect(find.text('Antigravity · Antigravity'), findsOneWidget);
+    expect(find.text('team@example.com'), findsOneWidget);
+    expect(find.text('25% used'), findsOneWidget);
     expect(find.text('Cursor · Plus'), findsOneWidget);
     expect(find.text('14.2% used'), findsOneWidget);
-    expect(find.text('37.7% used'), findsOneWidget);
-    expect(find.textContaining('3,774.4 of 10,000 credits'), findsOneWidget);
-    expect(find.text('Codex · plus'), findsOneWidget);
-    expect(find.text('100% used'), findsOneWidget);
-    expect(find.text("You're out of Codex messages"), findsOneWidget);
-    expect(find.text('agy not signed in'), findsOneWidget);
     expect(s.paths.where((p) => p == 'GET /api/usage'), hasLength(1));
     await done(t, c);
   });

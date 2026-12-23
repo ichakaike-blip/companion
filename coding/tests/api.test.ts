@@ -13,7 +13,7 @@ afterAll(async () => {
 });
 
 const newSession = async (body: Record<string, unknown>) => {
-  const r = await h.call('POST', '/api/sessions', { body: { agent: 'kiro', model: 'claude-opus-5.5', ...body } });
+  const r = await h.call('POST', '/api/sessions', { body: { agent: 'cursor', model: 'cursor-test', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as { id: string; worktree_branch: string | null; worktree: string | null };
 };
@@ -48,7 +48,8 @@ describe('authentication, origin and CSRF', () => {
     expect(c).toMatch(/Secure/);
     expect(r.body.user.login).toBe(OWNER);
     expect(r.body.csrf).toMatch(/^[A-Za-z0-9_-]{20,}$/);
-    expect(r.body.agents.find((a: any) => a.id === 'kiro').defaultModel).toBe('claude-opus-5.5');
+    expect(r.body.agents.map((a: any) => a.id)).toEqual(['antigravity', 'cursor']);
+    expect(r.body.agents.find((a: any) => a.id === 'antigravity').defaultModel).toBe('gemini-3.8-flash-low');
     expect(r.headers['access-control-allow-origin']).toBeUndefined();
     await h.bootstrap();
   });
@@ -58,7 +59,7 @@ describe('authentication, origin and CSRF', () => {
     expect((await h.call('GET', '/api/sessions')).status).toBe(401);
     h.cookie = saved;
     expect((await h.call('GET', '/api/sessions')).status).toBe(200);
-    const body = { project: 'alpha', agent: 'kiro', model: 'claude-opus-5.5' };
+    const body = { project: 'alpha', agent: 'antigravity', model: 'gemini-3.8-flash-low' };
     expect((await h.call('POST', '/api/sessions', { body, headers: { 'x-csrf-token': '' } })).status).toBe(403);
     expect((await h.call('POST', '/api/sessions', { body, headers: { 'x-csrf-token': 'wrong' } })).status).toBe(403);
     expect((await h.call('POST', '/api/sessions', { body, headers: { origin: 'https://evil.example' } })).status).toBe(403);
@@ -85,15 +86,17 @@ describe('project allowlist', () => {
   });
   it('rejects traversal, symlinks, excluded, external and injection-shaped project names', async () => {
     for (const project of ['../alpha', '/etc', 'evil', 'cloudflare', 'alpha;rm -rf /', '$(id)', 'alpha/../beta', '']) {
-      const r = await h.call('POST', '/api/sessions', { body: { project, agent: 'kiro', model: 'claude-opus-5.5' } });
+      const r = await h.call('POST', '/api/sessions', { body: { project, agent: 'antigravity', model: 'gemini-3.8-flash-low' } });
       expect([400, 404], `${project}: ${r.text}`).toContain(r.status);
     }
-    expect((await h.call('POST', '/api/sessions', { body: { project: 'sporty', agent: 'kiro', model: 'claude-opus-5.5' } })).status).toBe(403);
+    expect((await h.call('POST', '/api/sessions', { body: { project: 'sporty', agent: 'antigravity', model: 'gemini-3.8-flash-low' } })).status).toBe(403);
   });
-  it('rejects unknown agents and models not offered by the CLI', async () => {
-    expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'claude', model: 'x' } })).status).toBe(400);
-    expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'kiro', model: 'gpt-fake' } })).status).toBe(400);
-    expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'kiro', model: '--trust-all-tools' } })).status).toBe(400);
+  it('rejects unknown/removed agents and models not offered by the CLI', async () => {
+    for (const removed of ['claude', 'kiro', 'codex']) {
+      expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: removed, model: 'x' } })).status).toBe(400);
+    }
+    expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'antigravity', model: 'gpt-fake' } })).status).toBe(400);
+    expect((await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'cursor', model: '--trust-all-tools' } })).status).toBe(400);
   });
 });
 
@@ -222,16 +225,16 @@ describe('approvals (server-enforced)', () => {
     expect((await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'approve' } })).status).toBe(409);
   });
 
-  it('codex: untrusted policy, read-only sandbox in ask mode, command approval round-trip', async () => {
-    const s = (await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'codex', model: 'gpt-fake' } })).body.session;
+  it('antigravity: command approval round-trip in ask mode', async () => {
+    const s = (await h.call('POST', '/api/sessions', { body: { project: 'alpha', agent: 'antigravity', model: 'gemini-3.8-flash-low' } })).body.session;
     const j = await send(s.id, 'RUN ls -la');
     const a = await pendingFor(s.id);
     expect(a.title).toContain('ls -la');
     await h.call('POST', `/api/approvals/${a.id}`, { body: { decision: 'approve' } });
     expect(await finished(j.id)).toBe('completed');
     const text = events(s.id).filter((e) => e.type === 'assistant').map((e) => e.data.text).join('');
-    expect(text).toBe('decision=accept sandbox=read-only policy=untrusted');
-    expect(h.store.getSession(s.id)!.agent_session_id).toBe('thread-1');
+    expect(text).toContain('OUTCOME selected:allow_once');
+    expect(h.store.getSession(s.id)!.agent_session_id).toBe('fake-sess-1');
   });
 });
 

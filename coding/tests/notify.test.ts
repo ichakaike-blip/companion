@@ -35,7 +35,7 @@ beforeEach(() => {
 });
 
 const newSession = async (body: Record<string, unknown>) => {
-  const r = await h.call('POST', '/api/sessions', { body: { agent: 'kiro', model: 'claude-opus-5.5', ...body } });
+  const r = await h.call('POST', '/api/sessions', { body: { agent: 'cursor', model: 'cursor-test', ...body } });
   expect(r.status, r.text).toBe(201);
   return r.body.session as { id: string };
 };
@@ -75,7 +75,7 @@ describe('approval notifications with buttons', () => {
 
     const fin = await published((b) => b.sequence_id === `job-${j.id}`);
     expect(fin.body).toMatchObject({ priority: 3, tags: ['white_check_mark'] });
-    expect(fin.body.title).toBe('alpha · Kiro finished');
+    expect(fin.body.title).toBe('alpha · Cursor finished');
     expect(fin.body.message).toMatch(/Took \d+s/);
     expect(fin.body.actions).toBeUndefined();
   });
@@ -180,7 +180,7 @@ describe('run finished notifications', () => {
     const j = await send(s.id, 'hello');
     expect(await done(j.id)).toBe('failed');
     const fin = await published((b) => b.sequence_id === `job-${j.id}`);
-    expect(fin.body).toMatchObject({ priority: 4, tags: ['x'], title: 'alpha · Kiro failed' });
+    expect(fin.body).toMatchObject({ priority: 4, tags: ['x'], title: 'alpha · Cursor failed' });
     expect(fin.body.message).toContain('bad-model');
   });
 

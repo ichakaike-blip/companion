@@ -21,7 +21,7 @@ describe('new projects', () => {
     expect(execFileSync('git', ['-C', dir, 'log', '--format=%s'], { encoding: 'utf8' }).trim()).toBe('Initial commit');
     const list = (await h.call('GET', '/api/projects')).body.projects.map((p: any) => p.id);
     expect(list).toContain('fresh-app');
-    const s = await h.call('POST', '/api/sessions', { body: { project: 'fresh-app', agent: 'kiro', model: 'claude-opus-5.5' } });
+    const s = await h.call('POST', '/api/sessions', { body: { project: 'fresh-app', agent: 'antigravity', model: 'gemini-3.8-flash-low' } });
     expect(s.status, s.text).toBe(201);
   });
   it('refuses bad, taken and reserved names, and needs CSRF', async () => {

@@ -2,7 +2,7 @@
   "name": "companion-coding",
   "version": "0.1.0",
   "private": true,
-  "description": "VM-private coding service for Companion: runs Codex, Kiro and Antigravity on this VM, reachable only over Tailscale",
+  "description": "VM-private coding service for Companion: runs Antigravity and Cursor on this VM, reachable only over Tailscale",
   "type": "module",
   "engines": {
     "node": ">=24"

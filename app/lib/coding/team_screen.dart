@@ -33,20 +33,14 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
   final models = <String, String>{};
   String? project, selected, error;
   String mode = 'edits';
-  int passes = 2;
   bool worktree = true, loading = true, sending = false, refreshing = false, dictating = false;
   Timer? timer;
   bool showJumpLatest = false;
   int bottomRequest = 0;
-  String executor = 'kiro';
-  bool get ready => ['antigravity', executor, 'codex'].every(
+  bool get ready => ['antigravity', 'cursor'].every(
     (id) => agents.any((a) => a.id == id && a.available && a.models.isNotEmpty),
   );
-  bool get active => [
-    'working',
-    'reviewing',
-    'fixing',
-  ].contains((detail?['run'] as Map?)?['status']);
+  bool get active => (detail?['run'] as Map?)?['status'] == 'working';
   @override
   void initState() {
     super.initState();
@@ -362,11 +356,9 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
           'prompt': text,
           'chat': true,
           'agy_model': models['antigravity'],
-          'executor': executor,
-          '${executor}_model': models[executor],
-          'codex_model': models['codex'],
+          'executor': 'cursor',
+          'cursor_model': models['cursor'],
           'mode': mode,
-          'max_passes': passes,
           'worktree': worktree,
           if (attached.isNotEmpty)
             'attachments': [for (final f in attached) f.toJson()],
@@ -467,17 +459,11 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
       onChanged: change,
     ),
   );
-  Future<void> _teamControl(bool resume, {String? lead}) async {
+  Future<void> _resumeTeam() async {
     final id = selected;
     if (id == null) return;
     try {
-      if (lead != null) {
-        await client.handoffTeam(id, lead);
-      } else if (resume) {
-        await client.teamAction(id, resume: true);
-      } else {
-        await client.reviewTeam(id);
-      }
+      await client.teamAction(id, resume: true);
       await _refresh();
     } on CodingException catch (e) {
       _error(e.message);
@@ -490,9 +476,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
     if (id != null && run == null) return;
     final fields = {
       'antigravity': 'agy_model',
-      'kiro': 'kiro_model',
       'cursor': 'cursor_model',
-      'codex': 'codex_model',
     };
     final choices = id == null
         ? models
@@ -500,11 +484,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
             for (final a in agents)
               a.id: (run?[fields[a.id]] ?? models[a.id]).toString(),
           };
-    var worker = id == null
-        ? executor
-        : (run?['executor'] as String? ?? 'kiro');
     var permission = run?['mode'] as String? ?? mode;
-    var limit = (run?['max_passes'] as int? ?? passes).clamp(1, 5).toInt();
     var saving = false;
     String? warning;
 
@@ -527,46 +507,11 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                _selectField<String>(
-                  'Executor',
-                  worker,
-                  [
-                    for (final a in agents.where(
-                      (a) => a.id == 'kiro' || a.id == 'cursor',
-                    ))
-                      DropdownMenuItem(
-                        value: a.id,
-                        enabled: a.available && a.models.isNotEmpty,
-                        child: Text(
-                          a.available ? a.name : '${a.name} (unavailable)',
-                        ),
-                      ),
-                  ],
-                  (value) {
-                    if (value == null) return;
-                    update(() {
-                      worker = value;
-                      final agent = agents.firstWhere((a) => a.id == value);
-                      if (!agent.models.any((m) => m.id == choices[value]))
-                        choices[value] = agent.defaultModel;
-                    });
-                    if (id == null) setState(() => executor = value);
-                  },
-                ),
                 for (final a in agents.where(
-                  (a) =>
-                      a.id == 'antigravity' ||
-                      a.id == 'codex' ||
-                      a.id == worker,
+                  (a) => a.id == 'antigravity' || a.id == 'cursor',
                 ))
                   _selectField<String>(
-                    a.id == 'antigravity'
-                        ? 'AGY'
-                        : a.id == 'kiro'
-                        ? 'Kiro model'
-                        : a.id == 'cursor'
-                        ? 'Cursor model'
-                        : 'Codex · Bedrock',
+                    a.id == 'antigravity' ? 'AGY' : 'Cursor model',
                     choices[a.id],
                     [
                       for (final m in a.models)
@@ -604,19 +549,6 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                   const Text(
                     'Full trust allows every action, including deployment.',
                   ),
-                _selectField<int>(
-                  'Review passes',
-                  limit,
-                  [
-                    for (var i = 1; i <= 5; i++)
-                      DropdownMenuItem(value: i, child: Text('$i')),
-                  ],
-                  (v) {
-                    limit = v!;
-                    if (id == null) passes = limit;
-                    update(() {});
-                  },
-                ),
                 if (id == null)
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
@@ -628,9 +560,6 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                       update(() {});
                     },
                   ),
-                const Text(
-                  'One round includes implementation and review. A pass ends the task early. Resume adds a round if needed.',
-                ),
                 if (id != null) ...[
                   const Text(
                     'Permissions apply from the next action. Full trust can approve pending requests. Models change on the next job. This checkout stays fixed.',
@@ -646,19 +575,10 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                               await client.configureTeam(id, {
                                 if (permission != run?['mode'])
                                   'mode': permission,
-                                if (limit !=
-                                    (run?['max_passes'] as int? ?? 2).clamp(
-                                      1,
-                                      5,
-                                    ))
-                                  'max_passes': limit,
-                                if (worker != (run?['executor'] ?? 'kiro'))
-                                  'executor': worker,
                                 for (final entry in choices.entries.where(
                                   (e) =>
                                       e.key == 'antigravity' ||
-                                      e.key == 'codex' ||
-                                      e.key == worker,
+                                      e.key == 'cursor',
                                 ))
                                   if (entry.value != run?[fields[entry.key]])
                                     fields[entry.key]!: entry.value,
@@ -718,7 +638,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
               Row(
                 children: [
                   Text(
-                    m['role'] == 'codex' ? 'Codex' : 'AGY',
+                    'AGY',
                     style: const TextStyle(
                       fontWeight: FontWeight.w700,
                       color: Color(0xff146957),
@@ -843,7 +763,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
         for (final s in members)
           ListTile(
             title: Text(
-              "${{'antigravity': 'AGY · Lead', 'kiro': 'Kiro · Worker', 'cursor': 'Cursor · Worker', 'codex': s['role'] == 'working' ? 'Codex · Lead' : 'Codex · Review'}[s['agent']]} · ${s['model']}",
+              "${const {'antigravity': 'AGY · Lead', 'cursor': 'Cursor · Worker'}[s['agent']] ?? s['agent']} · ${s['model']}",
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
             ),
             trailing: const Icon(Icons.chevron_right),
@@ -902,8 +822,6 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
           Approval.fromJson(a.cast<String, dynamic>()),
     ];
     final run = detail?['run'] as Map?;
-    final direct = run?['lead'] == 'codex';
-    final name = direct ? 'Codex' : 'AGY';
     final status = (detail?['run'] as Map?)?['status'];
     return Scaffold(
       backgroundColor: Palette.page,
@@ -1043,7 +961,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                                   ),
                                   SizedBox(height: 10),
                                   Text(
-                                    'AGY coordinates, Kiro or Cursor builds and Codex reviews.',
+                                    'AGY coordinates and builds; Cursor assists on delegated tasks.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(color: Palette.secondary),
                                   ),
@@ -1093,16 +1011,6 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  if (!active && run?['lead'] != null)
-                    TextButton(
-                      onPressed: () => _teamControl(
-                        false,
-                        lead: direct ? 'antigravity' : 'codex',
-                      ),
-                      child: Text(
-                        direct ? 'Continue with AGY' : 'Continue with Codex',
-                      ),
-                    ),
                   if (active)
                     TextButton(
                       onPressed: () async {
@@ -1141,7 +1049,7 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                     TextButton(
                       onPressed: _settings,
                       child: Text(
-                        "${{'edits': 'Allow edits', 'ask': 'Ask first', 'auto': 'Full trust'}[run?['mode']] ?? 'Settings'} · ${(detail!['run'] as Map)['pass'] ?? 1}/${(detail!['run'] as Map)['max_passes'] ?? 2}",
+                        const {'edits': 'Allow edits', 'ask': 'Ask first', 'auto': 'Full trust'}[run?['mode']] ?? 'Settings',
                       ),
                     ),
                   if ([
@@ -1150,13 +1058,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                     'interrupted',
                   ].contains(status))
                     TextButton(
-                      onPressed: () => _teamControl(true),
+                      onPressed: _resumeTeam,
                       child: const Text('Resume'),
-                    ),
-                  if (!active && detail != null)
-                    TextButton(
-                      onPressed: () => _teamControl(false),
-                      child: const Text('Request review'),
                     ),
                 ],
               ),
@@ -1267,8 +1170,8 @@ class _TeamScreenState extends State<TeamScreen> with WidgetsBindingObserver {
                               ),
                           decoration: InputDecoration(
                             hintText: active
-                                ? 'Steer $name…'
-                                : 'Message $name…',
+                                ? 'Steer AGY…'
+                                : 'Message AGY…',
                             filled: false,
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,

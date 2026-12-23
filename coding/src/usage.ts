@@ -1,10 +1,11 @@
-import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { TeamProfiles } from './team-profile.js';
+
 /**
  * Plan usage for the signed-in agents, read without running a model:
- * Kiro `/usage`, Cursor DashboardService period usage, and Codex Bedrock spend notes.
+ * Antigravity (shared AGY Google account) quota and Cursor DashboardService period usage.
  * Cached for two minutes; `fresh` forces a re-read.
  */
 export interface UsageMeter {
@@ -15,7 +16,8 @@ export interface UsageMeter {
   resetsAt?: string | null;
 }
 export interface AgentUsage {
-  agent: 'kiro' | 'antigravity' | 'codex' | 'cursor';
+  agent: 'antigravity' | 'cursor';
+  account?: string;
   ok: boolean;
   plan?: string | null;
   meters: UsageMeter[];
@@ -23,29 +25,7 @@ export interface AgentUsage {
   error?: string;
   checkedAt: string;
 }
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
-export function usageCommand(cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, ms = 30_000): Promise<string> {
-  return new Promise((res, rej) => {
-    execFile(cmd, args, { cwd, env, timeout: ms, maxBuffer: 2 * 1024 * 1024 }, (e, out, err) => (e && !out ? rej(new Error(String(err || e.message).split('\n')[0])) : res(String(out).replace(ANSI, ''))));
-  });
-}
-/** "Credits (3774.40 of 10000 covered in plan), 37.7%" plus "resets on 2026-12-01 | KIRO POWER". */
-export function parseKiro(text: string): Omit<AgentUsage, 'checkedAt'> {
-  const c = /Credits\s*\(([\d.,]+)\s+of\s+([\d.,]+)[^)]*\)\s*,?\s*([\d.]+)%/i.exec(text);
-  const reset = /resets on\s+(\d{4}-\d{2}-\d{2})/i.exec(text);
-  const plan = /\|\s*resets on[^|]*\|\s*([A-Z][A-Z0-9 +]+)/.exec(text);
-  const over = /Overages:\s*(\w+)/i.exec(text);
-  if (!c) return { agent: 'kiro', ok: false, meters: [], error: 'could not read the usage output' };
-  const used = Number(c[1]!.replace(/,/g, ''));
-  const total = Number(c[2]!.replace(/,/g, ''));
-  return {
-    agent: 'kiro',
-    ok: true,
-    plan: plan?.[1]?.trim() ?? null,
-    meters: [{ label: 'Credits this month', usedPercent: Number(c[3]), detail: `${used.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} credits`, resetsAt: reset ? `${reset[1]}T00:00:00Z` : null }],
-    note: over ? `Overages: ${over[1]!.toLowerCase()}` : null,
-  };
-}
+
 export function parseAgy(json: string): Omit<AgentUsage, 'checkedAt'> {
   const d = JSON.parse(json)?.command?.data;
   if (!d || !Array.isArray(d.groups)) return { agent: 'antigravity', ok: false, meters: [], error: 'no usage data in the answer' };
@@ -60,18 +40,62 @@ export function parseAgy(json: string): Omit<AgentUsage, 'checkedAt'> {
   }
   return { agent: 'antigravity', ok: true, meters, plan: null };
 }
-export function parseCodex(r: any): Omit<AgentUsage, 'checkedAt'> {
-  const rl = r?.rateLimits;
-  if (!rl) return { agent: 'codex', ok: false, meters: [], error: 'no rate limits in the answer' };
-  const win = (w: any, label: string): UsageMeter | null =>
-    w && typeof w.usedPercent === 'number'
-      ? { label: `${label} (${w.windowDurationMins >= 1440 ? `${Math.round(w.windowDurationMins / 1440)}-day` : `${Math.round(w.windowDurationMins / 60)}-hour`})`, usedPercent: w.usedPercent, resetsAt: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : null }
-      : null;
-  const meters = [win(rl.primary, 'Short window'), win(rl.secondary, 'Weekly window')].filter(Boolean) as UsageMeter[];
-  const credits = rl.credits?.unlimited ? 'unlimited credits' : rl.credits?.hasCredits ? `credits balance ${rl.credits.balance}` : null;
-  const blocked = rl.rateLimitReachedType || r?.ordinaryUsageAllowed === false ? (r?.rateLimitUpsell?.title ?? 'Limit reached') : null;
-  return { agent: 'codex', ok: true, plan: rl.planType ?? null, meters, note: [blocked, credits].filter(Boolean).join(' · ') || null };
+
+export function parseAgyQuota(quota: any, tier: any, email: string): Omit<AgentUsage, 'checkedAt'> & { account: string } {
+  if (!Array.isArray(quota?.buckets)) return { agent: 'antigravity', account: email, ok: false, meters: [], error: 'AGY did not report quota buckets' };
+  const grouped = new Map<string, { label: string; left: number; reset: string | null; models: number }>();
+  for (const b of quota.buckets) {
+    if (typeof b.remainingFraction !== 'number' || b.remainingFraction < 0 || b.remainingFraction > 1) continue;
+    const model = String(b.modelId ?? '');
+    if (model.startsWith('tab_')) continue;
+    const family = model.startsWith('gemini') ? 'Gemini models' : model.startsWith('claude') ? 'Claude models' : /gpt|openai/.test(model) ? 'GPT models' : 'Models';
+    const window = b.tokenType === 'WTUS' ? 'weekly' : String(b.window ?? 'quota');
+    const reset = typeof b.resetTime === 'string' ? b.resetTime : null;
+    const key = JSON.stringify([family, window, b.remainingFraction, reset]);
+    const old = grouped.get(key);
+    if (old) {
+      old.models++;
+      continue;
+    }
+    grouped.set(key, { label: `${family}, ${window}`, left: b.remainingFraction, reset, models: 1 });
+  }
+  const meters: UsageMeter[] = [...grouped.values()].map((g) => ({
+    label: g.label,
+    usedPercent: Math.round((1 - g.left) * 1000) / 10,
+    resetsAt: g.reset,
+    detail: `Shared allowance across ${g.models} model${g.models === 1 ? '' : 's'}`,
+  }));
+  return {
+    agent: 'antigravity',
+    account: email,
+    ok: meters.length > 0,
+    plan: tier?.currentTier?.name ?? null,
+    meters,
+    note: `Google account${tier?.currentTier?.id ? ' · ' + tier.currentTier.id : ''}`,
+  };
 }
+
+export async function readAgyUsage(profiles: TeamProfiles): Promise<Omit<AgentUsage, 'checkedAt'> & { account: string }> {
+  // Refresh through the supported ACP profile, then read quota without model inference.
+  const profile = await profiles.get('antigravity');
+  if (!profile.available) throw new Error(profile.reason ?? 'AGY is not signed in');
+  const auth = JSON.parse(readFileSync(join(profiles.description.agyDataDir, 'antigravity-oauth-token'), 'utf8'));
+  const token = auth.token?.access_token;
+  if (typeof token !== 'string') throw new Error('AGY token is unavailable');
+  const request = async (method: string) => {
+    const response = await fetch(`https://daily-cloudcode-pa.googleapis.com/v1internal:${method}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'User-Agent': 'antigravity' },
+      body: '{}',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`AGY quota query returned HTTP ${response.status}`);
+    return response.json();
+  };
+  const [quota, tier] = await Promise.all([request('retrieveUserQuota'), request('loadCodeAssist')]);
+  return parseAgyQuota(quota, tier, String(auth.id_token_email ?? 'AGY'));
+}
+
 function epochMs(value: unknown): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : 0;
   return Number.isFinite(n) && n > 0 ? n : 0;
@@ -118,10 +142,11 @@ export async function readCursorUsage(authFile = cursorAuthFile()): Promise<Omit
   const [period, plan] = await Promise.all([post('GetCurrentPeriodUsage'), post('GetPlanInfo').catch(() => null)]);
   return parseCursor(period, plan);
 }
+
 export class UsageReader {
   private cache: { at: number; value: AgentUsage[] } | null = null;
   private inflight: Promise<AgentUsage[]> | null = null;
-  constructor(private opts: { agentPath: string; scratchDir: string; cursorAuth?: string }) {}
+  constructor(private opts: { profiles: TeamProfiles; cursorAuth?: string }) {}
   get(fresh = false): Promise<AgentUsage[]> {
     if (!fresh && this.cache && Date.now() - this.cache.at < 120_000) return Promise.resolve(this.cache.value);
     return (this.inflight ??= this.read()
@@ -129,7 +154,6 @@ export class UsageReader {
       .finally(() => (this.inflight = null)));
   }
   private async read(): Promise<AgentUsage[]> {
-    const env = { ...process.env, PATH: this.opts.agentPath, NO_COLOR: '1', TERM: 'dumb' };
     const at = () => new Date().toISOString();
     const safe = async (agent: AgentUsage['agent'], f: () => Promise<Omit<AgentUsage, 'checkedAt'>>): Promise<AgentUsage> => {
       try {
@@ -139,9 +163,8 @@ export class UsageReader {
       }
     };
     return Promise.all([
-      safe('kiro', async () => parseKiro(await usageCommand('kiro-cli', ['chat', '--no-interactive', '/usage'], this.opts.scratchDir, env))),
-      safe('cursor', async () => readCursorUsage(cursorAuthFile(this.opts.cursorAuth))),
-      safe('codex', async () => ({ agent: 'codex' as const, ok: true, plan: 'Amazon Bedrock', meters: [], note: 'Dollar estimates use the same Amazon Bedrock rates as Team.' })),
+      safe('antigravity', () => readAgyUsage(this.opts.profiles)),
+      safe('cursor', () => readCursorUsage(cursorAuthFile(this.opts.cursorAuth))),
     ]);
   }
 }

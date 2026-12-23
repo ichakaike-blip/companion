@@ -66,16 +66,16 @@ void main() {
   });
 
   group('CodingController', () {
-    test('defaults to Kiro with Claude Opus 5.5 even when the agent default is another model', () async {
+    test('defaults to Antigravity with its default model and switches to Cursor', () async {
       final s = FakeCodingServer();
       final c = controllerFor(s);
       await c.start();
       expect(c.conn, Conn.connected);
-      expect(c.agentId, 'kiro');
-      expect(c.modelId, 'claude-opus-5.5');
+      expect(c.agentId, 'antigravity');
+      expect(c.modelId, 'gemini-3.8-pro');
       expect(c.projectId, 'companion');
-      c.pickAgent('codex');
-      expect(c.modelId, 'gpt-5');
+      c.pickAgent('cursor');
+      expect(c.modelId, 'composer-2.5[fast=false]');
       c.dispose();
     });
 

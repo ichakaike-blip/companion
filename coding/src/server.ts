@@ -43,8 +43,7 @@ export interface Deps {
 }
 
 const AGENTS: Array<{ id: AgentId; name: string; permissions: string }> = [
-  { id: 'kiro', name: 'Kiro', permissions: 'ACP: every tool call Kiro does not treat as read-only asks you first, unless the session is on "Approve for me". "Always approve" is remembered by this server for the exact scope shown; Kiro itself is only ever answered "allow once".' },
-  { id: 'codex', name: 'Codex', permissions: 'Amazon Bedrock, the same provider and credentials as Team Codex. OS sandbox (read-only in Ask mode, workspace-write in Allow edits and Approve for me); untrusted commands and file changes ask you first. "Always approve" is remembered by this server; Codex is answered "accept" for one action at a time.' },
+  { id: 'antigravity', name: 'Antigravity', permissions: 'ACP (shared AGY account): every tool call Antigravity does not treat as read-only asks you first, unless the session is on "Approve for me". "Always approve" is remembered by this server for the exact scope shown; Antigravity itself is only ever answered "allow once".' },
   { id: 'cursor', name: 'Cursor', permissions: 'Cursor uses read-only Ask mode. Allow edits and Approve for me enable Cursor agent mode, which can write files directly. Change permissions between turns.' },
 ];
 
@@ -286,9 +285,9 @@ export function createApp(d: Deps) {
     const R = `${method} /${seg.map((s, i) => (i === 1 && seg.length > 1 && !(seg[0] === 'teams' && ['config','usage'].includes(s)) ? ':id' : s)).join('/')}`;
     switch (R) {
       case 'GET /teams/usage':
-        if (!d.teamUsage) throw new HttpError(503,'Team usage will be available after the backend update');
+        if (!d.teamUsage) throw new HttpError(503, 'Team usage will be available after the backend update');
         if (url.searchParams.has('team')) d.teams?.get(url.searchParams.get('team')!);
-        return send(res,200,await d.teamUsage.get(url.searchParams.get('fresh')==='1',url.searchParams.get('team')??undefined));
+        return send(res, 200, await d.teamUsage.get(url.searchParams.get('fresh') === '1'));
       case 'GET /teams/config':
         if (!d.teams) throw new HttpError(503, 'Team workflow is unavailable');
         return send(res, 200, await d.teams.available());
@@ -304,7 +303,7 @@ export function createApp(d: Deps) {
         b.prompt = typeof b.prompt === 'string' ? b.prompt : '';
         if (b.prompt.length > 20000) throw new HttpError(413, 'Task too long');
         const mode = b.mode === undefined ? 'edits' : parseMode(b.mode);
-        if (!Number.isInteger(b.max_passes ?? 2) || (b.max_passes ?? 2) < 1 || (b.max_passes ?? 2) > 5) throw new HttpError(400, 'max_passes must be 1 to 5');
+        if (b.max_passes !== undefined && (!Number.isInteger(b.max_passes) || b.max_passes < 1 || b.max_passes > 5)) throw new HttpError(400, 'max_passes must be 1 to 5');
         await d.teams.validateModels(b);
         await d.teamUsage?.assertAgyAvailable();
         let cwd = project.path; let branch: string | null = null; let base: string | null = null;
@@ -315,7 +314,7 @@ export function createApp(d: Deps) {
         const saved = await saveAttachments(projects.assertCwd(cwd), files);
         const attached = saved.map((f) => ({ name:f.name,kind:f.kind,mime:f.mime,path:f.path,abs:f.abs,textPath:f.textPath }));
         const shown = b.prompt.trim() || (files.every((f) => f.mime.startsWith('image/')) ? 'Have a look at this image' : 'Have a look at the attached file' + (files.length === 1 ? '' : 's'));
-        const run = d.teams.create({project:project.id, title:clip(typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.prompt.trim() || files[0]?.name || 'AGY chat',120), prompt:shown + describeAttachments(saved), cwd, branch, base, mode, agy_model:b.agy_model,kiro_model:b.kiro_model ?? '',executor:b.executor,cursor_model:b.cursor_model,codex_model:b.codex_model,max_passes:b.max_passes ?? 2}, {chat:b.chat===true,files:attached,shown});
+        const run = d.teams.create({ project: project.id, title: clip(typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.prompt.trim() || files[0]?.name || 'AGY chat', 120), prompt: shown + describeAttachments(saved), cwd, branch, base, mode, agy_model: b.agy_model, cursor_model: b.cursor_model, max_passes: b.max_passes ?? 1 }, { chat: b.chat === true, files: attached, shown });
         return send(res,201,{run});
       }
       case 'GET /teams/:id':
@@ -361,20 +360,9 @@ export function createApp(d: Deps) {
           ...(b.agy_model !== undefined ? {agy_model:b.agy_model} : {}),
           ...(b.executor !== undefined ? {executor:b.executor} : {}),
           ...(b.cursor_model !== undefined ? {cursor_model:b.cursor_model} : {}),
-          ...(b.kiro_model !== undefined ? {kiro_model:b.kiro_model} : {}),
-          ...(b.codex_model !== undefined ? {codex_model:b.codex_model} : {}),
         };
         return send(res,200,{run:await d.teams.configure(seg[1]!,updates,ident.login)});
       }
-      case 'POST /teams/:id/handoff': {
-        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
-        const b=await readJson(req);
-        return send(res,202,{run:d.teams.handoff(seg[1]!,b.lead)});
-      }
-      case 'POST /teams/:id/review':
-        if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
-        await readJson(req);
-        return send(res,202,{run:d.teams.review(seg[1]!)});
       case 'POST /teams/:id/cancel':
       case 'POST /teams/:id/resume': {
         if (!d.teams) throw new HttpError(404,'Team workflow is unavailable');
@@ -469,8 +457,7 @@ export function createApp(d: Deps) {
         if (!d.usage) throw new HttpError(503, 'usage is not available');
         const session = url.searchParams.get('session') || undefined;
         if (session) getSessionOr404(session);
-        if (d.teamUsage) await d.teamUsage.cost.backfill();
-        return send(res, 200, { usage: (await d.usage.get(url.searchParams.get('fresh') === '1')).filter(a=>a.agent!=='antigravity'), gpt: d.teamUsage?.cost.summary(undefined, session) ?? null });
+        return send(res, 200, { usage: await d.usage.get(url.searchParams.get('fresh') === '1') });
       }
       case 'POST /sessions/:id/mode': {
         // "Ask", "Allow edits" or "Approve for me"; applies from the next action, also mid-turn.

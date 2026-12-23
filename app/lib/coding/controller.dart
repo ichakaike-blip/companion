@@ -16,8 +16,7 @@ class CodingController extends ChangeNotifier {
       _load = loadEndpoint ?? CodingSettings.load,
       _save = saveEndpoint ?? CodingSettings.save;
 
-  static const preferredAgent = 'kiro';
-  static const preferredModel = 'claude-opus-5.5';
+  static const preferredAgent = 'antigravity';
 
   final CodingClient Function(Uri) _factory;
   final Future<Uri> Function() _load;
@@ -38,8 +37,6 @@ class CodingController extends ChangeNotifier {
   String? agentId;
   String? modelId;
   List<AgentUsage>? usage;
-  Map<String, dynamic>? gpt;
-  String? pricedSessionId;
   String? usageError;
   bool usageLoading = false;
   int _usageGeneration = 0;
@@ -53,9 +50,7 @@ class CodingController extends ChangeNotifier {
     try {
       final report = await c.usage(fresh: fresh, sessionId: scope);
       if (token != _usageGeneration) return;
-      usage = report.agents;
-      gpt = report.gpt;
-      pricedSessionId = scope;
+      usage = report;
       usageError = null;
     } on CodingException catch (e) {
       if (token != _usageGeneration) return;
@@ -157,7 +152,6 @@ class CodingController extends ChangeNotifier {
   }
 
   static String defaultModelFor(Agent a) {
-    if (a.id == preferredAgent && a.models.any((m) => m.id == preferredModel)) return preferredModel;
     if (a.models.any((m) => m.id == a.defaultModel)) return a.defaultModel;
     return a.models.firstOrNull?.id ?? a.defaultModel;
   }

@@ -17,8 +17,8 @@ void main() {
     final server = FakeCodingServer();
     final c = CodingClient(Uri.parse('https://dev-workstation.tail2a63a8.ts.net'), client: server.client);
     expect((await c.teamConfig())['agents'], isNotEmpty);
-    await c.createTeam({'project': 'alpha', 'prompt': 'Build parser', 'agy_model': 'gemini', 'kiro_model': 'small', 'codex_model': 'bedrock', 'max_passes': 2});
-    expect(server.bodies['/api/teams']!.single['kiro_model'], 'small');
+    await c.createTeam({'project': 'alpha', 'prompt': 'Build parser', 'agy_model': 'gemini-3.8-pro', 'executor': 'cursor', 'cursor_model': 'composer-2.5[fast=false]'});
+    expect(server.bodies['/api/teams']!.single['cursor_model'], 'composer-2.5[fast=false]');
     await c.teamAction('team1', resume: false);
     await c.teamAction('team1', resume: true);
     await c.teamVoice(null, {'action': 'start'});
@@ -29,12 +29,16 @@ void main() {
     expect(server.paths, contains('POST /api/teams/team1/resume'));
     c.close();
   });
-  test('Team usage requests the selected chat and a fresh account reading', () async {
-    final server=FakeCodingServer();final c=CodingClient(Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),client:server.client);
-    final data=await c.teamUsage(fresh:true,teamId:'team1');
-    expect(data['gpt']['month']['usd'],.7945539);expect(server.requests.last.url.queryParameters,{'fresh':'1','team':'team1'});c.close();
+  test('Team usage requests AGY and Cursor quotas without GPT/Bedrock', () async {
+    final server = FakeCodingServer();
+    final c = CodingClient(Uri.parse('https://dev-workstation.tail2a63a8.ts.net'), client: server.client);
+    final data = await c.teamUsage(fresh: true, teamId: 'team1');
+    expect((data['usage'] as List).map((a) => (a as Map)['agent']), ['antigravity', 'cursor']);
+    expect(data.containsKey('gpt'), isFalse);
+    expect(server.requests.last.url.queryParameters, {'fresh': '1', 'team': 'team1'});
+    c.close();
   });
-  testWidgets('Coding exposes a separate Team workspace', (t) async {
+  testWidgets('Coding exposes a separate Team workspace with AGY and Cursor', (t) async {
     final server = FakeCodingServer();
     final c = CodingController(
       clientFactory: (b) => CodingClient(b, client: server.client),
@@ -50,6 +54,7 @@ void main() {
     for (var i = 0; i < 8; i++) {
       await t.pump(const Duration(milliseconds: 50));
     }
+    expect(find.text('AGY · Cursor'), findsOneWidget);
     await t.tap(find.text('Team'));
     for (var i = 0; i < 10; i++) {
       await t.pump(const Duration(milliseconds: 50));
@@ -59,69 +64,16 @@ void main() {
     expect(find.byTooltip('Dictate message'), findsOneWidget);
     await t.tap(find.text('Usage'));
     await t.pumpAndSettle();
-    expect(find.byType(TeamUsagePanel),findsOneWidget);
+    expect(find.byType(TeamUsagePanel), findsOneWidget);
+    expect(find.textContaining('AGY 25.0% used · Cursor 14.2% used'), findsOneWidget);
     expect(server.paths, contains('GET /api/teams/config'));
     expect(t.takeException(), isNull);
     await t.pumpWidget(const SizedBox());
     c.dispose();
     await t.pump(const Duration(seconds: 4));
   });
-  testWidgets('Team creates a bounded run with explicit models and default worktree', (t) async {
+  testWidgets('Team creates a chat with AGY and Cursor models and default worktree', (t) async {
     final server = FakeCodingServer();
-    server.agents[2] = {
-      'id': 'antigravity',
-      'name': 'AGY',
-      'available': true,
-      'defaultModel': 'gemini-team',
-      'models': [
-        {'id': 'gemini-team', 'name': 'Gemini Team'},
-      ],
-    };
-    final c = CodingController(
-      clientFactory: (b) => CodingClient(b, client: server.client),
-      loadEndpoint: () async => Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),
-      saveEndpoint: (_) async {},
-    );
-    await c.start();
-    await t.pumpWidget(MaterialApp(home: TeamScreen(controller: c)));
-    for (var i = 0; i < 8; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-    }
-    await t.enterText(find.byType(TextField), 'Fix parser');
-    FocusManager.instance.primaryFocus?.unfocus();
-    t.testTextInput.hide();
-    await t.pump();
-    await t.pump();
-    await t.pump();
-    await t.tap(find.byTooltip('Send message'));
-    for (var i = 0; i < 8; i++) {
-      await t.pump(const Duration(milliseconds: 50));
-    }
-    final body = server.bodies['/api/teams']!.single;
-    expect(body['agy_model'], 'gemini-team');
-    expect(body['kiro_model'], isNotEmpty);
-    expect(body['codex_model'], isNotEmpty);
-    expect(body['worktree'], true);
-    expect(body['max_passes'], 2);
-    expect(body['mode'], 'edits');
-    expect(body['chat'], true);
-    expect(t.takeException(), isNull);
-    await t.pumpWidget(const SizedBox());
-    c.dispose();
-    await t.pump(const Duration(seconds: 4));
-  });
-  testWidgets('Team can select Cursor in place of Kiro', (t) async {
-    final server = FakeCodingServer();
-    server.agents[2] = {
-      'id': 'antigravity',
-      'name': 'AGY',
-      'available': true,
-      'defaultModel': 'gemini-team',
-      'models': [
-        {'id': 'gemini-team', 'name': 'Gemini Team'},
-      ],
-    };
-    server.agents.add({'id':'cursor','name':'Cursor','available':true,'defaultModel':'composer-2.5[fast=false]','models':[{'id':'composer-2.5[fast=false]','name':'Composer 2.5'}]});
     final c = CodingController(
       clientFactory: (b) => CodingClient(b, client: server.client),
       loadEndpoint: () async => Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),
@@ -134,12 +86,11 @@ void main() {
     }
     await t.tap(find.byTooltip('Chat settings'));
     await t.pumpAndSettle();
-    await t.tap(find.byKey(const ValueKey('Executor:kiro')));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Cursor').last);
-    await t.pumpAndSettle();
-    expect(find.text('Cursor model'),findsOneWidget);
-    await t.tapAt(const Offset(10,10));
+    expect(find.text('AGY'), findsOneWidget);
+    expect(find.text('Cursor model'), findsOneWidget);
+    expect(find.text('Kiro model'), findsNothing);
+    expect(find.text('Codex · Bedrock'), findsNothing);
+    await t.tapAt(const Offset(10, 10));
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), 'Fix parser');
     FocusManager.instance.primaryFocus?.unfocus();
@@ -152,13 +103,12 @@ void main() {
       await t.pump(const Duration(milliseconds: 50));
     }
     final body = server.bodies['/api/teams']!.single;
-    expect(body['agy_model'], 'gemini-team');
-    expect(body['executor'],'cursor');
-    expect(body['cursor_model'],'composer-2.5[fast=false]');
-    expect(body.containsKey('kiro_model'),isFalse);
-    expect(body['codex_model'], isNotEmpty);
+    expect(body['agy_model'], 'gemini-3.8-pro');
+    expect(body['executor'], 'cursor');
+    expect(body['cursor_model'], 'composer-2.5[fast=false]');
+    expect(body.containsKey('kiro_model'), isFalse);
+    expect(body.containsKey('codex_model'), isFalse);
     expect(body['worktree'], true);
-    expect(body['max_passes'], 2);
     expect(body['mode'], 'edits');
     expect(body['chat'], true);
     expect(t.takeException(), isNull);
@@ -168,46 +118,47 @@ void main() {
   });
   testWidgets('Team jump arrow appears away from latest and preserves reading position', (t) async {
     final server = FakeCodingServer();
-    server.agents[2] = {'id':'antigravity','name':'AGY','available':true,'defaultModel':'gemini-team','models':[{'id':'gemini-team','name':'Gemini Team'}]};
-    server.teamMessages.addAll(List.generate(20, (i) => {'id':'message-$i','role':'agy','text':'Earlier update $i\nMore details\nAnother detail','attachments':<Object>[]}));
-    final c = CodingController(clientFactory:(b)=>CodingClient(b,client:server.client),loadEndpoint:() async=>Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),saveEndpoint:(_)async{});
+    server.teamMessages.addAll(List.generate(20, (i) => {'id': 'message-$i', 'role': 'agy', 'text': 'Earlier update $i\nMore details\nAnother detail', 'attachments': <Object>[]}));
+    final c = CodingController(clientFactory: (b) => CodingClient(b, client: server.client), loadEndpoint: () async => Uri.parse('https://dev-workstation.tail2a63a8.ts.net'), saveEndpoint: (_) async {});
     await c.start();
-    await t.pumpWidget(MaterialApp(home:TeamScreen(controller:c)));
-    for(var i=0;i<10;i++){await t.pump(const Duration(milliseconds:50));}
-    await t.enterText(find.byType(TextField),'Start team chat');
-    FocusManager.instance.primaryFocus?.unfocus(); t.testTextInput.hide();
+    await t.pumpWidget(MaterialApp(home: TeamScreen(controller: c)));
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await t.enterText(find.byType(TextField), 'Start team chat');
+    FocusManager.instance.primaryFocus?.unfocus();
+    t.testTextInput.hide();
     await t.pump();
     await t.tap(find.byTooltip('Send message'));
-    for(var i=0;i<12;i++){await t.pump(const Duration(milliseconds:50));}
-    final list=find.byWidgetPredicate((w)=>w is ListView && w.controller!=null);
-    final controller=t.widget<ListView>(list).controller!;
-    expect(controller.position.maxScrollExtent,greaterThan(1000));
-    expect(find.byTooltip('Jump to latest message'),findsNothing);
+    for (var i = 0; i < 12; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    final list = find.byWidgetPredicate((w) => w is ListView && w.controller != null);
+    final controller = t.widget<ListView>(list).controller!;
+    expect(controller.position.maxScrollExtent, greaterThan(1000));
+    expect(find.byTooltip('Jump to latest message'), findsNothing);
     controller.jumpTo(0);
     await t.pump();
-    expect(find.byTooltip('Jump to latest message'),findsOneWidget);
-    server.teamMessages.add({'id':'new-reply','role':'agy','text':'New reply while reading','attachments':<Object>[]});
-    for(var i=0;i<25;i++){await t.pump(const Duration(milliseconds:50));}
-    expect(controller.offset,0);
-    expect(find.byTooltip('Jump to latest message'),findsOneWidget);
+    expect(find.byTooltip('Jump to latest message'), findsOneWidget);
+    server.teamMessages.add({'id': 'new-reply', 'role': 'agy', 'text': 'New reply while reading', 'attachments': <Object>[]});
+    for (var i = 0; i < 25; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(controller.offset, 0);
+    expect(find.byTooltip('Jump to latest message'), findsOneWidget);
     await t.tap(find.byTooltip('Jump to latest message'));
-    for(var i=0;i<10;i++){await t.pump(const Duration(milliseconds:50));}
-    expect(controller.position.maxScrollExtent-controller.offset,lessThan(5));
-    expect(find.byTooltip('Jump to latest message'),findsNothing);
-    expect(t.takeException(),isNull);
-    await t.pumpWidget(const SizedBox());c.dispose();await t.pump(const Duration(seconds:4));
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(controller.position.maxScrollExtent - controller.offset, lessThan(5));
+    expect(find.byTooltip('Jump to latest message'), findsNothing);
+    expect(t.takeException(), isNull);
+    await t.pumpWidget(const SizedBox());
+    c.dispose();
+    await t.pump(const Duration(seconds: 4));
   });
   testWidgets('Android keyboard image insertion sends an image-only message to AGY', (t) async {
     final server = FakeCodingServer();
-    server.agents[2] = {
-      'id': 'antigravity',
-      'name': 'AGY',
-      'available': true,
-      'defaultModel': 'gemini-team',
-      'models': [
-        {'id': 'gemini-team', 'name': 'Gemini Team'},
-      ],
-    };
     final c = CodingController(
       clientFactory: (b) => CodingClient(b, client: server.client),
       loadEndpoint: () async => Uri.parse('https://dev-workstation.tail2a63a8.ts.net'),

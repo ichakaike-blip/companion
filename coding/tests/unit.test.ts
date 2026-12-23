@@ -6,7 +6,7 @@ import { Store } from '../src/db.js';
 import { JobRunner } from '../src/jobs.js';
 import { decide, isHighRisk } from '../src/agents/policy.js';
 import { loopbackPeerUid, isTailnetAddr, csrfMatches, SessionStore } from '../src/auth.js';
-import { parseKiroModels, parseAgyModels } from '../src/agents/models.js';
+import { parseAgyModels } from '../src/agents/models.js';
 import { redact } from '../src/sanitize.js';
 import { acpKind, acpPaths } from '../src/agents/acp.js';
 import type { Adapter } from '../src/agents/types.js';
@@ -17,22 +17,22 @@ describe('restart recovery', () => {
     const dbPath = join(dir, 'coding.db');
     // "Before the restart": one completed, one running with a pending approval, one queued.
     const s1 = new Store(dbPath);
-    const sess = s1.createSession({ project: 'alpha', agent: 'kiro', model: 'm', title: 't', mode: 'ask', cwd: dir, worktree_branch: null, base_branch: null });
+    const sess = s1.createSession({ project: 'alpha', agent: 'antigravity', model: 'm', title: 't', mode: 'ask', cwd: dir, worktree_branch: null, base_branch: null });
     const done = s1.createJob(sess.id, 'old', false);
     s1.setJob(done.id, { status: 'completed' });
     s1.addEvent(sess.id, done.id, 'assistant', { text: 'old answer' });
     const running = s1.createJob(sess.id, 'long', false);
     s1.setJob(running.id, { status: 'running', pid: 999999 });
     const appr = s1.createApproval({ session_id: sess.id, job_id: running.id, kind: 'edit', title: 'x', detail: 'y', risk: 'medium' });
-    const sess2 = s1.createSession({ project: 'beta', agent: 'kiro', model: 'm', title: 't2', mode: 'ask', cwd: dir, worktree_branch: null, base_branch: null });
+    const sess2 = s1.createSession({ project: 'beta', agent: 'antigravity', model: 'm', title: 't2', mode: 'ask', cwd: dir, worktree_branch: null, base_branch: null });
     const queued = s1.createJob(sess2.id, 'later', false);
     s1.close();
 
     // "After the restart".
     const s2 = new Store(dbPath);
     let ran = '';
-    const fake: Adapter = { id: 'kiro', name: 'Kiro', run: async (ctx) => ((ran = ctx.prompt), { status: 'completed' }) };
-    const runner = new JobRunner(s2, { kiro: fake }, { maxJobs: 2, agentPath: '/usr/bin:/bin', emulatorLock: join(dir, 'lock'), assertCwd: (c) => c });
+    const fake: Adapter = { id: 'antigravity', name: 'Antigravity', run: async (ctx) => ((ran = ctx.prompt), { status: 'completed' }) };
+    const runner = new JobRunner(s2, { antigravity: fake }, { maxJobs: 2, agentPath: '/usr/bin:/bin', emulatorLock: join(dir, 'lock'), assertCwd: (c) => c });
     runner.reconcile();
     expect(s2.getJob(running.id)!.status).toBe('interrupted');
     expect(s2.getJob(running.id)!.error).toMatch(/restarted/);
@@ -55,8 +55,8 @@ describe('restart recovery', () => {
     let concurrent = 0;
     let peak = 0;
     const slow: Adapter = {
-      id: 'kiro',
-      name: 'Kiro',
+      id: 'antigravity',
+      name: 'Antigravity',
       run: (ctx) =>
         new Promise((res) => {
           concurrent++;
@@ -64,10 +64,10 @@ describe('restart recovery', () => {
           ctx.signal.addEventListener('abort', () => (concurrent--, res({ status: 'cancelled' })));
         }),
     };
-    const runner = new JobRunner(store, { kiro: slow }, { maxJobs: 2, agentPath: '/usr/bin', emulatorLock: join(dir, 'l'), assertCwd: (c) => c });
+    const runner = new JobRunner(store, { antigravity: slow }, { maxJobs: 2, agentPath: '/usr/bin', emulatorLock: join(dir, 'l'), assertCwd: (c) => c });
     const jobs = [];
     for (let i = 0; i < 4; i++) {
-      const s = store.createSession({ project: `p${i}`, agent: 'kiro', model: 'm', title: 't', mode: 'ask', cwd: join(dir, `p${i}`), worktree_branch: null, base_branch: null });
+      const s = store.createSession({ project: `p${i}`, agent: 'antigravity', model: 'm', title: 't', mode: 'ask', cwd: join(dir, `p${i}`), worktree_branch: null, base_branch: null });
       jobs.push(runner.enqueue(s, 'x', false));
     }
     await new Promise((r) => setTimeout(r, 50));
@@ -84,18 +84,18 @@ describe('restart recovery', () => {
     const dir = mkdtempSync(join(tmpdir(), 'coding-ser-'));
     const store = new Store(join(dir, 'c.db'));
     const order: string[] = [];
-    const a: Adapter = { id: 'kiro', name: 'K', run: async (ctx) => (order.push(`start ${ctx.prompt}`), await new Promise((r) => setTimeout(r, 80)), order.push(`end ${ctx.prompt}`), { status: 'completed' }) };
-    const runner = new JobRunner(store, { kiro: a }, { maxJobs: 2, agentPath: process.env.PATH!, emulatorLock: join(dir, 'emu.lock'), assertCwd: (c) => c });
-    const mk = () => store.createSession({ project: 'p', agent: 'kiro', model: 'm', title: 't', mode: 'edits', cwd: join(dir, 'same'), worktree_branch: null, base_branch: null });
+    const a: Adapter = { id: 'antigravity', name: 'A', run: async (ctx) => (order.push(`start ${ctx.prompt}`), await new Promise((r) => setTimeout(r, 80)), order.push(`end ${ctx.prompt}`), { status: 'completed' }) };
+    const runner = new JobRunner(store, { antigravity: a }, { maxJobs: 2, agentPath: process.env.PATH!, emulatorLock: join(dir, 'emu.lock'), assertCwd: (c) => c });
+    const mk = () => store.createSession({ project: 'p', agent: 'antigravity', model: 'm', title: 't', mode: 'edits', cwd: join(dir, 'same'), worktree_branch: null, base_branch: null });
     const j1 = runner.enqueue(mk(), 'A', false);
     const j2 = runner.enqueue(mk(), 'B', false);
     for (let i = 0; i < 100 && store.getJob(j2.id)!.status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 20));
     expect(order).toEqual(['start A', 'start B', 'end A', 'end B']);
     expect(store.getJob(j1.id)!.status).toBe('completed');
     const note = store.eventsAfter(j2.session_id, 0).find((e) => e.type === 'tool' && JSON.parse(e.data).id === `shared-${j2.id}`);
-    expect(JSON.parse(note!.data).title).toContain('Also working in this folder: kiro');
+    expect(JSON.parse(note!.data).title).toContain('Also working in this folder: antigravity');
     order.length = 0;
-    const mkAsk = (n: string) => store.createSession({ project: n, agent: 'kiro', model: 'm', title: 't', mode: 'ask', cwd: join(dir, n), worktree_branch: null, base_branch: null });
+    const mkAsk = (n: string) => store.createSession({ project: n, agent: 'antigravity', model: 'm', title: 't', mode: 'ask', cwd: join(dir, n), worktree_branch: null, base_branch: null });
     const e1 = runner.enqueue(mkAsk('x'), 'E1', true);
     const e2 = runner.enqueue(mkAsk('y'), 'E2', true);
     for (let i = 0; i < 150 && store.getJob(e2.id)!.status !== 'completed'; i++) await new Promise((r) => setTimeout(r, 20));
@@ -128,7 +128,7 @@ describe('policy', () => {
     expect(isHighRisk('flutter test')).toBe(false);
     expect(decide('ask', cwd, { kind: 'mystery', paths: [] }).verdict).toBe('ask');
   });
-  it('maps ACP kinds and Kiro tool names', () => {
+  it('maps ACP kinds and tool names', () => {
     expect(acpKind(undefined, 'shell')).toBe('execute');
     expect(acpKind(undefined, 'fs_write')).toBe('edit');
     expect(acpKind('read')).toBe('read');
@@ -177,10 +177,6 @@ describe('auth helpers', () => {
 });
 
 describe('model list parsing (real CLI output shapes)', () => {
-  it('parses kiro-cli chat --list-models', () => {
-    const out = 'Available models (* = default):\n\n* auto                 1.00x credits      Models chosen by task\n  claude-opus-5.5      2.00x credits      Claude Opus 5.5 model with 1M context window\n';
-    expect(parseKiroModels(out).map((m) => m.id)).toEqual(['auto', 'claude-opus-5.5']);
-  });
   it('parses agy models', () => {
     expect(parseAgyModels('Fetching available models...\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n')).toEqual([
       { id: 'gemini-3.8-flash-low', name: 'Gemini 3.8 Flash (Low)' },

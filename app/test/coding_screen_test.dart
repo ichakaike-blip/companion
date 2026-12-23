@@ -30,7 +30,7 @@ void main() {
   setUpAll(() => GoogleFonts.config.allowRuntimeFetching = false);
 
   for (final (width, scale) in [(320.0, 2.0), (390.0, 1.0)]) {
-    testWidgets('connected Coding tab shows Kiro / Opus 5.5 default and history, no overflow at ${width.toInt()} px ${scale}x', (t) async {
+    testWidgets('connected Coding tab shows Antigravity default and history, no overflow at ${width.toInt()} px ${scale}x', (t) async {
       t.view.physicalSize = Size(width * 3, 800 * 3);
       t.view.devicePixelRatio = 3;
       addTearDown(t.view.reset);
@@ -53,8 +53,8 @@ void main() {
       FlutterError.onError = old;
       expect(overflows, isEmpty);
       expect(find.text('Connected as Owner'), findsOneWidget);
-      expect(find.text('Kiro'), findsOneWidget);
-      expect(find.text('Claude Opus 5.5'), findsOneWidget);
+      expect(find.text('Antigravity'), findsOneWidget);
+      expect(find.text('Gemini 3.8 Pro'), findsOneWidget);
       expect(find.text('companion'), findsOneWidget);
       await t.scrollUntilVisible(find.text('Fix login'), 200, scrollable: find.byType(Scrollable).first);
       expect(find.text('Fix login'), findsOneWidget);
@@ -71,17 +71,17 @@ void main() {
       ),
     );
     await settle(t);
-    await t.tap(find.text('Claude Opus 5.5'));
+    await t.tap(find.text('Gemini 3.8 Pro'));
     await settle(t);
-    await t.tap(find.text('Claude Sonnet 4.5').last);
+    await t.tap(find.text('Gemini 3.8 Flash').last);
     await settle(t);
-    expect(c.modelId, 'claude-sonnet-4.5');
+    expect(c.modelId, 'gemini-3.8-flash-low');
     await t.scrollUntilVisible(find.text('Start session'), 200, scrollable: find.byType(Scrollable).first);
     await t.ensureVisible(find.text('Start session'));
     await settle(t);
     await t.tap(find.text('Start session'));
     await settle(t);
-    expect(s.bodies['/api/sessions']!.single, {'project': 'companion', 'agent': 'kiro', 'model': 'claude-sonnet-4.5', 'mode': 'ask'});
+    expect(s.bodies['/api/sessions']!.single, {'project': 'companion', 'agent': 'antigravity', 'model': 'gemini-3.8-flash-low', 'mode': 'ask'});
     expect(find.byType(SessionScreen), findsOneWidget);
     expect(find.text('Ask the agent something to start.'), findsOneWidget);
     await teardown(t, c);

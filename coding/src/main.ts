@@ -6,14 +6,11 @@ import { Projects } from './projects.js';
 import { JobRunner } from './jobs.js';
 import { Terminal } from './terminal.js';
 import { Results } from './results.js';
-import { ModelCatalog } from './agents/models.js';
 import { AcpAdapter } from './agents/acp.js';
-import { CodexAdapter } from './agents/codex.js';
 import { tailscaleIdentify, ownerLogin, isTailnetAddr } from './auth.js';
 import { createApp, listen } from './server.js';
 import type { Server } from 'node:http';
 import { Delegations, delegateScript } from './delegate.js';
-import { BedrockUsage } from './bedrock-usage.js';
 import { TeamUsageReader } from './team-usage.js';
 import { Teams, INDIVIDUAL_SLOTS } from './teams.js';
 import { sessionRuntime, teamProfiles } from './team-profile.js';
@@ -25,26 +22,28 @@ process.env.PATH = cfg.agentPath; // git, tailscale, flock and the agent CLIs re
 const store = new Store(join(cfg.stateDir, 'coding.db'));
 const projects = new Projects(cfg);
 const profiles = teamProfiles(cfg.agentPath, cfg.stateDir);
-const catalog = new ModelCatalog(cfg.agentPath, 10 * 60_000, profiles.runtime('codex'));
+const catalog = profiles.catalog;
 const adapters = {
-  cursor: new AcpAdapter('cursor', 'Cursor', 'cursor-agent', ['acp','--trust']),
-  kiro: new AcpAdapter('kiro', 'Kiro', 'kiro-cli', ['acp', '--agent-engine', 'v2']),
+  cursor: new AcpAdapter('cursor', 'Cursor', 'cursor-agent', ['acp', '--trust']),
   antigravity: new AcpAdapter('antigravity', 'Antigravity', 'agy', ['acp'], true),
-  codex: new CodexAdapter('codex'),
 };
 const assertCwd = (cwd: string) => projects.assertCwd(cwd);
 // Remembered grants match only the verified node owner; until the lookup finishes, none match (they ask).
 let ownerKnown: string | null = null;
-// "Ask another agent" tool: a stdio MCP server per Kiro/Antigravity turn that calls back over loopback.
+// "Ask another agent" tool: a stdio MCP server per Antigravity/Cursor turn that calls back over loopback.
 const distDir = dirname(fileURLToPath(import.meta.url));
 let delegations: Delegations | null = null;
 let teams: Teams | undefined;
+const usage = new UsageReader({ profiles });
+const teamUsage = new TeamUsageReader({ profiles, usage });
 const runner = new JobRunner(store, adapters, {
-  beforeStart: async (s) => {if(s.agent==='antigravity'&&teams?.forSession(s.id))await teamUsage.assertAgyAvailable();},
+  beforeStart: async (s) => {
+    if (s.agent === 'antigravity') await teamUsage.assertAgyAvailable();
+  },
   canStart: (s, running) => teams?.canStart(s, running, cfg.maxJobs) ?? true,
-  runtimeFor: (s) => sessionRuntime(s, teams, profiles),
+  runtimeFor: (s) => sessionRuntime(s, profiles),
   actionAllowed: (s, kind, command) => teams?.actionAllowed(s, kind, command) ?? true,
-  waitForAction: (s,kind,command,signal) => teams?.waitForAction(s,kind,command,signal) ?? Promise.resolve(true),
+  waitForAction: (s, kind, command, signal) => teams?.waitForAction(s, kind, command, signal) ?? Promise.resolve(true),
   maxJobs: cfg.maxJobs + INDIVIDUAL_SLOTS,
   agentPath: cfg.agentPath,
   emulatorLock: cfg.emulatorLock,
@@ -53,11 +52,12 @@ const runner = new JobRunner(store, adapters, {
   mcpFor: (s, jobId) => delegations?.mcpFor(s, jobId) ?? [],
 });
 teams = new Teams(store, runner, profiles);
-const bedrockUsage = new BedrockUsage(store);
-const teamUsage = new TeamUsageReader({profiles,agentPath:cfg.agentPath,scratchDir:cfg.stateDir},bedrockUsage);
-void bedrockUsage.backfill();
-delegations = new Delegations(store, () => runner, catalog, { baseUrl: `http://127.0.0.1:${cfg.port}`, nodePath: process.execPath, scriptPath: delegateScript(distDir), teams });
-const usage = new UsageReader({ agentPath: cfg.agentPath, scratchDir: cfg.stateDir });
+delegations = new Delegations(store, () => runner, catalog, {
+  baseUrl: `http://127.0.0.1:${cfg.port}`,
+  nodePath: process.execPath,
+  scriptPath: delegateScript(distDir),
+  teams,
+});
 const terminal = new Terminal(store, runner, cfg.stateDir, cfg.agentPath, assertCwd);
 const results = new Results(store, cfg.reportsDir, () => store.listSessions(20).map((s) => ({ id: s.id, cwd: s.cwd, title: s.title, project: s.project })));
 
@@ -84,7 +84,23 @@ if (cfg.tailnetListen) {
 }
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');
-const app = createApp({ cfg, store, projects, runner, terminal, results, catalog, identify: tailscaleIdentify, owner: () => getOwner().then((o) => (ownerKnown = o)), publicDir, tailnetHosts, delegations, usage, teams, teamUsage });
+const app = createApp({
+  cfg,
+  store,
+  projects,
+  runner,
+  terminal,
+  results,
+  catalog,
+  identify: tailscaleIdentify,
+  owner: () => getOwner().then((o) => (ownerKnown = o)),
+  publicDir,
+  tailnetHosts,
+  delegations,
+  usage,
+  teams,
+  teamUsage,
+});
 
 runner.reconcile();
 teams.start();
@@ -94,8 +110,8 @@ if (tailnetAddr) {
   servers.push(await listen(app, 'tailnet', tailnetAddr.host, tailnetAddr.port));
   console.log(`companion-coding tailnet listener on http://${tailnetAddr.host}:${tailnetAddr.port} (identity via tailscale whois)`);
 }
-// Warm the model lists so the first page load doesn't wait on three CLIs.
-for (const a of ['kiro', 'codex', 'cursor'] as const) void catalog.get(a);
+// Warm the model lists so the first page load doesn't wait on the CLIs.
+for (const a of ['antigravity', 'cursor'] as const) void catalog.get(a);
 void getOwner().then(
   (o) => ((ownerKnown = o), console.log(`owner: ${o}`)),
   (e) => console.error(`owner lookup failed: ${e.message}`),
@@ -109,7 +125,6 @@ const stop = async (sig: string) => {
   for (const s of servers) s.close();
   for (const s of servers) s.closeAllConnections();
   teams?.stop();
-  bedrockUsage.close();
   await runner.shutdown();
   store.close();
   process.exit(0);
